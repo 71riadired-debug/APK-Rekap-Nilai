@@ -3,8 +3,10 @@ import {
   createUserWithEmailAndPassword,
   getAuth,
   GoogleAuthProvider,
+  inMemoryPersistence,
   sendEmailVerification,
   sendPasswordResetEmail,
+  setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -99,7 +101,7 @@ export const NIS_EMAIL_DOMAIN = 'id.rekapnilai.app';
 
 export function isNisSyntheticEmail(email: string | null | undefined): boolean {
   if (!email) return false;
-  return /^[a-z0-9]{4,30}@id\.rekapnilai\.app$/i.test(email.trim());
+  return /^[a-z0-9]{3,30}@id\.rekapnilai\.app$/i.test(email.trim());
 }
 
 export function extractNisFromEmail(email: string | null | undefined): string {
@@ -138,12 +140,12 @@ export function resolveLoginIdentifierToEmail(raw: string): {
     return { email: trimmed.toLowerCase(), isNis: false, nisNormalized: '' };
   }
   const normalized = trimmed.toLowerCase().replace(/[\s.\-_/]+/g, '');
-  if (!/^[a-z0-9]{4,30}$/.test(normalized)) {
+  if (!/^[a-z0-9]{3,30}$/.test(normalized)) {
     return {
       email: '',
       isNis: true,
       nisNormalized: '',
-      error: 'NIS / NIY harus terdiri dari 4–30 huruf atau angka (spasi, titik, atau tanda hubung diperbolehkan).',
+      error: 'NIS / NIY harus terdiri dari 3–30 huruf atau angka (spasi, titik, atau tanda hubung diperbolehkan).',
     };
   }
   return {
@@ -211,7 +213,7 @@ export function parseAuthErrorMessage(err: unknown): string {
     case 'auth/invalid-credential':
     case 'auth/user-not-found':
     case 'auth/wrong-password':
-      return 'NIS / NIY atau password tidak sesuai. Periksa kembali lalu coba lagi.';
+      return 'NIS / NIY atau password tidak sesuai. Jika akun dibuat di menu Pengaturan sebelum pembaruan ini, minta Admin mengedit akun tersebut dan menyimpan ulang password-nya — atau daftar melalui tab Daftar Akun.';
     case 'auth/email-already-in-use':
       return 'NIS / NIY atau email ini sudah terdaftar. Silakan masuk melalui tab Masuk.';
     case 'auth/weak-password':
@@ -231,6 +233,71 @@ export function parseAuthErrorMessage(err: unknown): string {
       return err instanceof Error && err.message
         ? err.message
         : 'Gagal melakukan autentikasi. Silakan coba lagi.';
+  }
+}
+
+let secondaryAuthInstance: ReturnType<typeof getAuth> | null = null;
+
+function getSecondaryAuth() {
+  if (!secondaryAuthInstance) {
+    const secondaryApp = initializeApp(firebaseConfig, 'staffAuthProvisioner');
+    secondaryAuthInstance = getAuth(secondaryApp);
+  }
+  return secondaryAuthInstance;
+}
+
+export async function provisionStaffAuthAccount(
+  nip: string,
+  password: string,
+  displayName: string,
+): Promise<{ uid: string | null; email: string; warning?: string }> {
+  const resolved = resolveLoginIdentifierToEmail(nip);
+  if (resolved.error) {
+    return { uid: null, email: '', warning: resolved.error };
+  }
+  const secAuth = getSecondaryAuth();
+  try {
+    await setPersistence(secAuth, inMemoryPersistence);
+    try {
+      const cred = await createUserWithEmailAndPassword(secAuth, resolved.email, password);
+      if (displayName.trim()) {
+        await updateProfile(cred.user, { displayName: displayName.trim().slice(0, 100) });
+      }
+      return { uid: cred.user.uid, email: resolved.email };
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code ?? '')
+          : '';
+      if (code === 'auth/email-already-in-use') {
+        try {
+          const existing = await signInWithEmailAndPassword(secAuth, resolved.email, password);
+          return { uid: existing.user.uid, email: resolved.email };
+        } catch {
+          return {
+            uid: null,
+            email: resolved.email,
+            warning:
+              'NIP/NIY ini sudah memiliki akun login dengan password berbeda. Password login lama tetap berlaku; untuk meresetnya hapus pengguna terkait di Firebase Console Authentication.',
+          };
+        }
+      }
+      if (code === 'auth/operation-not-allowed') {
+        return {
+          uid: null,
+          email: resolved.email,
+          warning:
+            'Login Email/Password belum diaktifkan di Firebase Console (Authentication → Sign-in method → Email/Password). Data tersimpan, namun akun belum bisa login.',
+        };
+      }
+      return {
+        uid: null,
+        email: resolved.email,
+        warning: parseAuthErrorMessage(err),
+      };
+    }
+  } finally {
+    await signOut(secAuth).catch(() => {});
   }
 }
 

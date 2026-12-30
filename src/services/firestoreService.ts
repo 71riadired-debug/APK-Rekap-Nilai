@@ -490,20 +490,122 @@ export async function deleteStaffAccountAdmin(accountId: string): Promise<void> 
   }
 }
 
+export async function syncStaffAuthProfileAdmin(
+  adminUid: string,
+  targetAuthUid: string,
+  input: {
+    accountType: StaffAccountType;
+    role: StaffRole;
+    displayName: string;
+    nip: string;
+    email: string;
+    assignedClassIds: string[];
+    assignedSubjectIds: string[];
+    status: StaffStatus;
+  },
+): Promise<void> {
+  const uid = sanitizeId(targetAuthUid, 'usr');
+  const normalizedRole: UserRole =
+    input.accountType === 'admin'
+      ? 'admin'
+      : input.role === 'wali_kelas' || input.role === 'guru_mapel'
+        ? input.role
+        : 'guru_mapel';
+  const normalizedStatus: UserStatus = input.status === 'active' ? 'active' : 'inactive';
+  const cleanNip = trunc(input.nip, SCHEMA_LIMITS.nip);
+  const cleanName = trunc(input.displayName, SCHEMA_LIMITS.displayName) || cleanNip || 'Petugas';
+
+  const userRef = doc(db, 'users', uid);
+  try {
+    const existing = await getDoc(userRef);
+    const assignedClassIds =
+      normalizedRole === 'admin' ? [] : input.assignedClassIds.slice(0, SCHEMA_LIMITS.maxAssignedClasses);
+    const assignedSubjectIds =
+      normalizedRole === 'admin' ? [] : input.assignedSubjectIds.slice(0, SCHEMA_LIMITS.maxAssignedSubjects);
+
+    if (existing.exists()) {
+      await updateDoc(userRef, {
+        displayName: cleanName,
+        role: normalizedRole,
+        assignedClassIds,
+        assignedSubjectIds,
+        studentNisn: trunc(cleanNip, SCHEMA_LIMITS.studentNisn),
+        status: normalizedStatus,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(userRef, {
+        uid,
+        displayName: cleanName,
+        role: normalizedRole,
+        assignedClassIds,
+        assignedSubjectIds,
+        studentNisn: trunc(cleanNip, SCHEMA_LIMITS.studentNisn),
+        status: normalizedStatus,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
+  }
+
+  const contactRef = doc(db, 'users', uid, 'private', 'contact');
+  try {
+    const cSnap = await getDoc(contactRef);
+    const contactEmail = trunc(input.email, SCHEMA_LIMITS.email);
+    if (cSnap.exists()) {
+      await updateDoc(contactRef, {
+        email: contactEmail,
+        nip: cleanNip,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(contactRef, {
+        uid,
+        email: contactEmail,
+        phone: '',
+        nip: cleanNip,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `users/${uid}/private/contact`);
+  }
+
+  if (normalizedRole === 'admin' && normalizedStatus === 'active') {
+    const adminRef = doc(db, 'admins', uid);
+    try {
+      const aSnap = await getDoc(adminRef);
+      if (!aSnap.exists()) {
+        await setDoc(adminRef, {
+          uid,
+          note: trunc(`Admin NIP/NIY ${cleanNip}`, 120),
+          createdAt: serverTimestamp(),
+        });
+      }
+    } catch (err) {
+      // Non-fatal if already exists or current admin is not self-modifying
+      console.warn('Sinkronisasi koleksi admins dilewati:', err, 'oleh', adminUid);
+    }
+  }
+}
+
 export async function verifyStaffCredentialAdmin(
   accounts: StaffAccount[],
   accountType: StaffAccountType,
   nipInput: string,
   passwordInput: string,
 ): Promise<{ matched: StaffAccount | null; reason?: string }> {
-  const normalizedNip = nipInput.trim().replace(/\s+/g, '').toLowerCase();
+  const normalizedNip = nipInput.trim().replace(/[\s.\-_/]+/g, '').toLowerCase();
   if (!normalizedNip || !passwordInput) {
     return { matched: null, reason: 'Masukkan NIP / NIY dan password.' };
   }
   const candidate = accounts.find(
     (a) =>
       a.accountType === accountType &&
-      a.nip.trim().replace(/\s+/g, '').toLowerCase() === normalizedNip,
+      a.nip.trim().replace(/[\s.\-_/]+/g, '').toLowerCase() === normalizedNip,
   );
   if (!candidate) {
     return { matched: null, reason: 'NIP / NIY tidak ditemukan atau password salah.' };

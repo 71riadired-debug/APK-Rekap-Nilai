@@ -19,6 +19,7 @@ import {
   logoutUser,
   parseAuthErrorMessage,
   parseFirestoreErrorMessage,
+  provisionStaffAuthAccount,
   registerWithEmail,
   resendVerificationEmail,
   resetUserPassword,
@@ -52,6 +53,7 @@ import {
   saveStudent,
   saveSubject,
   seedStarterDataset,
+  syncStaffAuthProfileAdmin,
   updateMyContactInfo,
   updateUserRoleAdmin,
   verifyStaffCredentialAdmin,
@@ -586,12 +588,64 @@ export default function App() {
   }): Promise<string | undefined> => {
     if (!profile) return undefined;
     try {
-      const savedId = await saveStaffAccountAdmin(profile.uid, input);
-      setStaffAccounts(await listStaffAccountsAdmin());
-      showToast(
-        'success',
-        `Akun ${input.accountType === 'admin' ? 'Admin' : 'Guru'} ${input.displayName} berhasil disimpan.`,
-      );
+      let finalLinkedUid = input.linkedUserUid;
+      let provisionEmail = input.email;
+      let provisionWarning: string | undefined;
+
+      if (input.password && input.password.length >= 6) {
+        const provisioned = await provisionStaffAuthAccount(
+          input.nip,
+          input.password,
+          input.displayName,
+        );
+        if (provisioned.uid) {
+          finalLinkedUid = provisioned.uid;
+          if (!provisionEmail.trim()) {
+            provisionEmail = provisioned.email;
+          }
+        } else if (provisioned.warning) {
+          provisionWarning = provisioned.warning;
+        }
+      }
+
+      const savedId = await saveStaffAccountAdmin(profile.uid, {
+        ...input,
+        linkedUserUid: finalLinkedUid,
+      });
+
+      if (finalLinkedUid) {
+        await syncStaffAuthProfileAdmin(profile.uid, finalLinkedUid, {
+          accountType: input.accountType,
+          role: input.role,
+          displayName: input.displayName,
+          nip: input.nip,
+          email: provisionEmail,
+          assignedClassIds: input.assignedClassIds,
+          assignedSubjectIds: input.assignedSubjectIds,
+          status: input.status,
+        });
+      }
+
+      const [freshStaff, freshUsers] = await Promise.all([
+        listStaffAccountsAdmin(),
+        listAllUsersAdmin(),
+      ]);
+      setStaffAccounts(freshStaff);
+      setAllUsers(freshUsers);
+
+      if (provisionWarning) {
+        showToast('error', `Data tersimpan, namun login belum aktif: ${provisionWarning}`);
+      } else if (finalLinkedUid) {
+        showToast(
+          'success',
+          `Akun ${input.accountType === 'admin' ? 'Admin' : 'Guru'} ${input.displayName} siap digunakan untuk login dengan NIP/NIY & password.`,
+        );
+      } else {
+        showToast(
+          'success',
+          `Akun ${input.accountType === 'admin' ? 'Admin' : 'Guru'} ${input.displayName} berhasil diperbarui.`,
+        );
+      }
       return savedId;
     } catch (err) {
       showToast('error', parseFirestoreErrorMessage(err));

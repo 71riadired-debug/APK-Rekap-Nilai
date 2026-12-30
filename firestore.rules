@@ -25,7 +25,7 @@ service cloud.firestore {
     function isNisAccount() {
       return isSignedIn() &&
         request.auth.token.email is string &&
-        request.auth.token.email.matches('^[a-z0-9]{4,30}@id\\.rekapnilai\\.app$');
+        request.auth.token.email.matches('^[a-z0-9]{3,30}@id\\.rekapnilai\\.app$');
     }
 
     function isVerified() {

@@ -474,8 +474,15 @@ export function SettingsView({
                           </td>
                         )}
                         <td className="px-3 py-3 text-xs text-slate-600">
-                          {acc.hasPassword ? (
-                            <span className="font-mono text-slate-700">•••••••• (Aktif)</span>
+                          {acc.hasPassword && acc.linkedUserUid ? (
+                            <span className="font-medium text-emerald-700">Siap Login</span>
+                          ) : acc.hasPassword && !acc.linkedUserUid ? (
+                            <span
+                              className="font-medium text-amber-700"
+                              title="Klik Edit lalu masukkan ulang password untuk mengaktifkan login NIP/NIY"
+                            >
+                              Belum Sinkron
+                            </span>
                           ) : (
                             <span className="text-amber-700">Belum diatur</span>
                           )}
@@ -532,7 +539,7 @@ export function SettingsView({
                 Uji Verifikasi NIP / NIY & Password {label}
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Periksa apakah NIP/NIY dan password tersimpan dengan benar tanpa menampilkan password asli. Login utama lintas perangkat tetap memakai akun Google terverifikasi Firebase.
+                Periksa apakah NIP/NIY dan password tersimpan dengan benar tanpa menampilkan password asli. Akun berstatus <span className="font-semibold text-emerald-700">Siap Login</span> dapat langsung digunakan pada halaman Login NIP/NIY.
               </p>
             </div>
           </div>
@@ -1042,6 +1049,12 @@ export function SettingsView({
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {staffModal.id && !staffModal.linkedUserUid && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+                Akun ini belum terhubung ke halaman login NIP/NIY. Masukkan ulang password di bawah lalu klik <span className="font-semibold">Simpan</span> agar akun ini langsung bisa login.
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="block sm:col-span-2">
