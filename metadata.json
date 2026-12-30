@@ -1,0 +1,6 @@
+{
+  "name": "RekapNilai I–VI",
+  "description": "Sistem manajemen rekap nilai semester I sampai VI dengan sinkronisasi Firebase Firestore, kontrol akses peran pengguna, ekspor Google Sheets, dan generator Google Apps Script.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

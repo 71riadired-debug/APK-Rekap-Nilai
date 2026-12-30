@@ -1,0 +1,781 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Non-PII staff or student account profile and role assignment for RBAC.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "wali_kelas", "guru_mapel", "siswa"]
+        },
+        "assignedClassIds": {
+          "type": "array",
+          "description": "Up to 12 class IDs assigned to wali_kelas or guru_mapel."
+        },
+        "assignedSubjectIds": {
+          "type": "array",
+          "description": "Up to 15 subject IDs assigned to guru_mapel."
+        },
+        "studentNisn": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "pending", "inactive"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "role",
+        "assignedClassIds",
+        "assignedSubjectIds",
+        "studentNisn",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPrivateContact": {
+      "title": "User Private Contact",
+      "description": "Isolated PII document containing email, phone number, and employee NIP.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "nip": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "phone", "nip", "createdAt", "updatedAt"]
+    },
+    "AdminMember": {
+      "title": "Admin Member",
+      "description": "Authoritative administrator membership registry.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "note", "createdAt"]
+    },
+    "ClassRoom": {
+      "title": "Class Room",
+      "description": "Master data for classes/rombongan belajar.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "level": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "academicYear": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 20
+        },
+        "homeroomTeacherUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "homeroomTeacherName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "studentCount": {
+          "type": "integer"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "level",
+        "academicYear",
+        "homeroomTeacherUid",
+        "homeroomTeacherName",
+        "studentCount",
+        "active",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Subject": {
+      "title": "Subject",
+      "description": "Master data for mata pelajaran and KKM threshold.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 20,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "group": {
+          "type": "string",
+          "enum": ["Wajib", "Peminatan", "Muatan Lokal", "Praktik"]
+        },
+        "kkm": {
+          "type": "number"
+        },
+        "order": {
+          "type": "integer"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "code",
+        "name",
+        "group",
+        "kkm",
+        "order",
+        "active",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Student": {
+      "title": "Student",
+      "description": "Student master data linked to a class and optionally to a user account.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nis": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nisn": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "gender": {
+          "type": "string",
+          "enum": ["L", "P"]
+        },
+        "classId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "className": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "entryYear": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "status": {
+          "type": "string",
+          "enum": ["aktif", "lulus", "pindah", "nonaktif"]
+        },
+        "linkedUserUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "nis",
+        "nisn",
+        "fullName",
+        "gender",
+        "classId",
+        "className",
+        "entryYear",
+        "status",
+        "linkedUserUid",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GradeRecord": {
+      "title": "Grade Record",
+      "description": "Single student score per subject and semester (I–VI).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "studentOwnerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "classId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "subjectId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "semester": {
+          "type": "integer",
+          "enum": [1, 2, 3, 4, 5, 6]
+        },
+        "knowledgeScore": {
+          "type": "number"
+        },
+        "skillScore": {
+          "type": "number"
+        },
+        "finalScore": {
+          "type": "number"
+        },
+        "predicate": {
+          "type": "string",
+          "enum": ["A", "B", "C", "D"]
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "final"]
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedByName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "studentId",
+        "studentName",
+        "studentOwnerUid",
+        "classId",
+        "subjectId",
+        "semester",
+        "knowledgeScore",
+        "skillScore",
+        "finalScore",
+        "predicate",
+        "note",
+        "status",
+        "updatedBy",
+        "updatedByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AppSettings": {
+      "title": "App Settings",
+      "description": "Global school configuration, grade weighting, and Google Sheets/Apps Script integration.",
+      "type": "object",
+      "properties": {
+        "schoolName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "headmasterName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "headmasterNip": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "academicYear": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "activeSemester": {
+          "type": "integer",
+          "enum": [1, 2, 3, 4, 5, 6]
+        },
+        "knowledgeWeight": {
+          "type": "number"
+        },
+        "skillWeight": {
+          "type": "number"
+        },
+        "predicateA": {
+          "type": "number"
+        },
+        "predicateB": {
+          "type": "number"
+        },
+        "predicateC": {
+          "type": "number"
+        },
+        "sheetUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "appsScriptUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "lastSyncedAt": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "schoolNpsn": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "schoolAddress": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "schoolCity": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "schoolPhone": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "schoolEmail": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "schoolName",
+        "headmasterName",
+        "headmasterNip",
+        "academicYear",
+        "activeSemester",
+        "knowledgeWeight",
+        "skillWeight",
+        "predicateA",
+        "predicateB",
+        "predicateC",
+        "sheetUrl",
+        "appsScriptUrl",
+        "lastSyncedAt",
+        "updatedBy",
+        "updatedAt"
+      ]
+    },
+    "SchoolLogo": {
+      "title": "School Logo",
+      "description": "Compressed PNG/JPEG/WebP school logo stored separately from appConfig.",
+      "type": "object",
+      "properties": {
+        "logoDataUrl": {
+          "type": "string",
+          "maxLength": 120000
+        },
+        "fileName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["logoDataUrl", "fileName", "updatedBy", "updatedAt"]
+    },
+    "StaffAccount": {
+      "title": "Staff Account (Admin & Guru)",
+      "description": "Admin and teacher directory indexed by NIP/NIY without password secrets.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "accountType": {
+          "type": "string",
+          "enum": ["admin", "guru"]
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "wali_kelas", "guru_mapel"]
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "nip": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9._\\- ]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "linkedUserUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "assignedClassIds": {
+          "type": "array"
+        },
+        "assignedSubjectIds": {
+          "type": "array"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "inactive"]
+        },
+        "hasPassword": {
+          "type": "boolean"
+        },
+        "passwordUpdatedAt": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "accountType",
+        "role",
+        "displayName",
+        "nip",
+        "email",
+        "linkedUserUid",
+        "assignedClassIds",
+        "assignedSubjectIds",
+        "status",
+        "hasPassword",
+        "passwordUpdatedAt",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StaffCredential": {
+      "title": "Staff Credential",
+      "description": "Admin-isolated salted PBKDF2-SHA256 password hash for Admin/Guru NIP/NIY records.",
+      "type": "object",
+      "properties": {
+        "accountId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nip": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 40
+        },
+        "passwordHash": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 256
+        },
+        "passwordSalt": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128
+        },
+        "algorithm": {
+          "type": "string",
+          "enum": ["PBKDF2-SHA256-100000"]
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "accountId",
+        "nip",
+        "passwordHash",
+        "passwordSalt",
+        "algorithm",
+        "updatedBy",
+        "updatedAt"
+      ]
+    },
+    "SyncLog": {
+      "title": "Sync Log",
+      "description": "Audit log for Google Sheets and Google Apps Script sync operations.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["push_to_sheet", "pull_from_sheet", "export_csv", "import_csv"]
+        },
+        "semesterLabel": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "recordCount": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["success", "warning", "error"]
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "direction",
+        "semesterLabel",
+        "recordCount",
+        "status",
+        "summary",
+        "createdBy",
+        "createdByName",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminMember" },
+      "description": "Administrator registry for RBAC verification."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User account profiles with roles and class/subject assignments."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateContact" },
+      "description": "Isolated PII subcollection (email, phone, NIP)."
+    },
+    "/classes/{classId}": {
+      "schema": { "$ref": "#/entities/ClassRoom" },
+      "description": "Master data for classes (rombongan belajar)."
+    },
+    "/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/Subject" },
+      "description": "Master data for subjects (mata pelajaran) and KKM thresholds."
+    },
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/Student" },
+      "description": "Student master directory linked to classes."
+    },
+    "/grades/{gradeId}": {
+      "schema": { "$ref": "#/entities/GradeRecord" },
+      "description": "Semester I–VI grade entries keyed by studentId_S{1-6}_subjectId."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/AppSettings" },
+      "description": "Application settings (appConfig) and compressed school logo (schoolLogo)."
+    },
+    "/staffAccounts/{accountId}": {
+      "schema": { "$ref": "#/entities/StaffAccount" },
+      "description": "Admin and teacher directory using NIP/NIY."
+    },
+    "/staffAccounts/{accountId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/StaffCredential" },
+      "description": "Admin-isolated salted PBKDF2-SHA256 credential store for staff NIP/NIY."
+    },
+    "/syncLogs/{logId}": {
+      "schema": { "$ref": "#/entities/SyncLog" },
+      "description": "Audit trail of Google Sheets / Apps Script / CSV sync events."
+    }
+  }
+}
