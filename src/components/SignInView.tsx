@@ -10,10 +10,14 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { resolveLoginIdentifierToEmail } from '../firebase';
+import { isSafeLogoDataUrl } from '../services/staffCrypto';
 
 type AuthMode = 'login' | 'register' | 'reset';
 
 interface SignInViewProps {
+  schoolName?: string;
+  schoolCity?: string;
+  schoolLogoUrl?: string | null;
   onGoogleSignIn: () => Promise<void>;
   onEmailSignIn: (identifier: string, password: string) => Promise<void>;
   onEmailRegister: (displayName: string, identifier: string, password: string) => Promise<void>;
@@ -24,6 +28,9 @@ interface SignInViewProps {
 }
 
 export function SignInView({
+  schoolName,
+  schoolCity,
+  schoolLogoUrl,
   onGoogleSignIn,
   onEmailSignIn,
   onEmailRegister,
@@ -32,6 +39,10 @@ export function SignInView({
   notice,
   onClearNotice,
 }: SignInViewProps) {
+  const displaySchoolName = schoolName?.trim() || '';
+  const displaySchoolCity = schoolCity?.trim() || '';
+  const validLogoUrl =
+    schoolLogoUrl && isSafeLogoDataUrl(schoolLogoUrl) ? schoolLogoUrl : '';
   const [mode, setMode] = useState<AuthMode>('login');
   const [displayName, setDisplayName] = useState('');
   const [identifier, setIdentifier] = useState('');
@@ -98,7 +109,7 @@ export function SignInView({
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
       <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-6">
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-6">
           <span className="text-lg font-bold tracking-tight text-[#0f3d5e] whitespace-nowrap shrink-0">
             RekapNilai I–VI
           </span>
@@ -157,6 +168,25 @@ export function SignInView({
           {/* Right login form card */}
           <div className="lg:col-span-5 order-1 lg:order-2">
             <div className="rounded-xl border border-slate-200 bg-white p-6 sm:p-7 shadow-sm">
+              {(displaySchoolName || validLogoUrl) && (
+                <div className="mb-5 flex flex-col items-center text-center pb-4 border-b border-slate-100">
+                  {validLogoUrl && (
+                    <img
+                      src={validLogoUrl}
+                      alt={`Logo ${displaySchoolName || 'sekolah'}`}
+                      className="h-20 w-20 object-contain mb-3"
+                    />
+                  )}
+                  <p className="text-base font-bold tracking-tight text-[#0f3d5e] leading-snug">
+                    {displaySchoolName || 'RekapNilai I–VI'}
+                  </p>
+                  {displaySchoolCity && (
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      {displaySchoolCity}
+                    </p>
+                  )}
+                </div>
+              )}
               <div className="mb-5">
                 <h2 className="text-xl font-bold tracking-tight text-slate-900">
                   {mode === 'login'
@@ -167,10 +197,10 @@ export function SignInView({
                 </h2>
                 <p className="mt-1 text-xs text-slate-500">
                   {mode === 'login'
-                    ? 'Masukkan NIS (siswa) atau NIY/NIP (guru) beserta password Anda.'
+                    ? 'Masukkan username Admin, NIS (siswa), NIY/NIP (guru), atau email beserta password.'
                     : mode === 'register'
-                      ? 'Daftarkan NIS atau NIY/NIP Anda untuk mulai mengakses RekapNilai I–VI.'
-                      : 'Reset otomatis tersedia untuk akun email. Untuk akun NIS / NIY, hubungi Admin Kurikulum.'}
+                      ? 'Daftarkan username, NIS, atau NIY/NIP baru untuk mengakses RekapNilai I–VI.'
+                      : 'Reset otomatis tersedia untuk akun email. Untuk akun Admin/NIP/NIY, masuk dengan Google lalu atur di Pengaturan.'}
                 </p>
               </div>
 
@@ -225,7 +255,7 @@ export function SignInView({
 
                 <label className="block">
                   <span className="block text-xs font-medium text-slate-700 mb-1">
-                    {mode === 'reset' ? 'Email Terdaftar' : 'NIS / NIY'}
+                    {mode === 'reset' ? 'Email Terdaftar' : 'Username / NIS / NIY / Email'}
                   </span>
                   <input
                     type="text"
@@ -240,13 +270,13 @@ export function SignInView({
                     placeholder={
                       mode === 'reset'
                         ? 'nama@sekolah.sch.id'
-                        : 'Contoh: 2024001 atau 198501012010011001'
+                        : 'Contoh: admin, 198501012010011001, atau email'
                     }
                     className="w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-mono text-slate-900 placeholder:font-sans placeholder:text-slate-400"
                   />
                   {mode !== 'reset' && (
                     <span className="mt-1 block text-[11px] text-slate-500">
-                      Gunakan NIS siswa atau NIY/NIP guru (juga menerima alamat email).
+                      Huruf besar/kecil, spasi, titik, atau tanda hubung pada username/NIP otomatis disesuaikan.
                     </span>
                   )}
                 </label>

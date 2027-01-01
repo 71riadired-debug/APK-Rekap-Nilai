@@ -541,6 +541,36 @@
       },
       "required": ["logoDataUrl", "fileName", "updatedBy", "updatedAt"]
     },
+    "PublicBranding": {
+      "title": "Public Branding",
+      "description": "Minimal non-sensitive school name, city, and logo displayed on the login page.",
+      "type": "object",
+      "properties": {
+        "schoolName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "schoolCity": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "logoDataUrl": {
+          "type": "string",
+          "maxLength": 120000
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["schoolName", "schoolCity", "logoDataUrl", "updatedBy", "updatedAt"]
+    },
     "StaffAccount": {
       "title": "Staff Account (Admin & Guru)",
       "description": "Admin and teacher directory indexed by NIP/NIY without password secrets.",

@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Copy,
@@ -15,6 +15,7 @@ import {
   type ClassRoom,
   type GradeRecord,
   type SemesterNumber,
+  type StaffAccount,
   type Student,
   type Subject,
   type SyncLog,
@@ -22,9 +23,11 @@ import {
 } from '../types';
 import type { GradeDraftInput } from '../services/firestoreService';
 import {
+  buildStaffSheetPayload,
   exportAllSemestersLongitudinalCsv,
   exportImportTemplateCsv,
   generateAppsScriptCode,
+  isSafeHttpsUrl,
   parseGradeCsvText,
   pushToAppsScript,
   type ParsedGradeImportRow,
@@ -38,9 +41,12 @@ interface SheetsIntegrationViewProps {
   subjects: Subject[];
   students: Student[];
   grades: GradeRecord[];
+  staffAccounts: StaffAccount[];
   syncLogs: SyncLog[];
   onSaveSettings: (next: Omit<AppSettings, 'updatedBy' | 'updatedAt'>) => Promise<void>;
   onImportGrades: (entries: GradeDraftInput[]) => Promise<void>;
+  onPushStaffToSheets: () => Promise<{ ok: boolean; message: string }>;
+  onPullStaffFromSheets: () => Promise<{ ok: boolean; message: string }>;
   onAddSyncLog: (entry: {
     direction: 'push_to_sheet' | 'pull_from_sheet' | 'export_csv' | 'import_csv';
     semesterLabel: string;
@@ -58,9 +64,12 @@ export function SheetsIntegrationView({
   subjects,
   students,
   grades,
+  staffAccounts,
   syncLogs,
   onSaveSettings,
   onImportGrades,
+  onPushStaffToSheets,
+  onPullStaffFromSheets,
   onAddSyncLog,
   onNotify,
 }: SheetsIntegrationViewProps) {
@@ -84,9 +93,28 @@ export function SheetsIntegrationView({
 
   const [savingSettings, setSavingSettings] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [syncingStaff, setSyncingStaff] = useState(false);
   const [copied, setCopied] = useState(false);
   const [confirmPushOpen, setConfirmPushOpen] = useState(false);
+  const [confirmPullStaffOpen, setConfirmPullStaffOpen] = useState(false);
   const [pendingImport, setPendingImport] = useState<ParsedGradeImportRow[] | null>(null);
+
+  useEffect(() => {
+    setForm({
+      schoolName: settings.schoolName,
+      headmasterName: settings.headmasterName,
+      headmasterNip: settings.headmasterNip,
+      academicYear: settings.academicYear,
+      activeSemester: settings.activeSemester,
+      knowledgeWeight: settings.knowledgeWeight,
+      skillWeight: settings.skillWeight,
+      predicateA: settings.predicateA,
+      predicateB: settings.predicateB,
+      predicateC: settings.predicateC,
+      sheetUrl: settings.sheetUrl,
+      appsScriptUrl: settings.appsScriptUrl,
+    });
+  }, [settings]);
 
   const scriptCode = useMemo(
     () => generateAppsScriptCode(settings, classes, subjects),
@@ -106,6 +134,11 @@ export function SheetsIntegrationView({
     try {
       await onSaveSettings({
         ...form,
+        schoolNpsn: settings.schoolNpsn,
+        schoolAddress: settings.schoolAddress,
+        schoolCity: settings.schoolCity,
+        schoolPhone: settings.schoolPhone,
+        schoolEmail: settings.schoolEmail,
         knowledgeWeight: kw,
         skillWeight: 100 - kw,
         lastSyncedAt: settings.lastSyncedAt,
@@ -145,12 +178,17 @@ export function SheetsIntegrationView({
       const stuById = new Map(students.map((s) => [s.id, s]));
       const clsById = new Map(classes.map((c) => [c.id, c]));
       const subById = new Map(subjects.map((s) => [s.id, s]));
+      const staffPayload = isAdmin
+        ? buildStaffSheetPayload(staffAccounts, classes, subjects)
+        : { admins: undefined, teachers: undefined };
 
       const result = await pushToAppsScript(settings.appsScriptUrl, {
         action: 'syncAll',
         schoolName: settings.schoolName,
         academicYear: settings.academicYear,
         weights: { knowledge: settings.knowledgeWeight, skill: settings.skillWeight },
+        admins: staffPayload.admins,
+        teachers: staffPayload.teachers,
         classes: classes.map((c) => ({
           id: c.id,
           name: c.name,
@@ -291,7 +329,7 @@ export function SheetsIntegrationView({
           </h1>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {settings.sheetUrl && (
+          {settings.sheetUrl && isSafeHttpsUrl(settings.sheetUrl) && (
             <a
               href={settings.sheetUrl}
               target="_blank"
@@ -535,6 +573,48 @@ export function SheetsIntegrationView({
         </div>
       </div>
 
+      {/* Admin & Guru Sheet Sync Bar */}
+      {isAdmin && (
+        <div className="rounded-xl border border-slate-200 bg-white p-6 flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              Sinkronisasi Akun Admin &amp; Guru (Tab Data_Admin &amp; Data_Guru)
+            </h2>
+            <p className="text-xs text-slate-600 mt-0.5">
+              Terdaftar <span className="font-semibold text-slate-800">{staffAccounts.filter((a) => a.accountType === 'admin').length} Admin</span> dan{' '}
+              <span className="font-semibold text-slate-800">{staffAccounts.filter((a) => a.accountType === 'guru').length} Guru</span>. Password tetap disimpan aman terenkripsi di Firebase dan tidak pernah dikirim ke Google Sheets.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={!settings.appsScriptUrl || syncingStaff}
+              onClick={async () => {
+                setSyncingStaff(true);
+                try {
+                  await onPushStaffToSheets();
+                } finally {
+                  setSyncingStaff(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap disabled:opacity-50"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              {syncingStaff ? 'Memproses...' : 'Kirim Admin & Guru'}
+            </button>
+            <button
+              type="button"
+              disabled={!settings.appsScriptUrl || syncingStaff}
+              onClick={() => setConfirmPullStaffOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0f3d5e] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#0c314c] transition-colors whitespace-nowrap disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Tarik dari Sheets
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Google Apps Script Generator */}
       <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
         <div className="p-6 border-b border-slate-200 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -543,7 +623,7 @@ export function SheetsIntegrationView({
               Generator Kode Google Apps Script (Code.gs)
             </h2>
             <p className="text-xs text-slate-600 mt-0.5">
-              Otomatis membuat tab <span className="font-mono">Data_Kelas</span>, <span className="font-mono">Data_Mapel</span>, <span className="font-mono">Data_Siswa</span>, <span className="font-mono">Nilai_Sem_I</span> s.d. <span className="font-mono">Nilai_Sem_VI</span>, dan <span className="font-mono">Rekap_I_VI</span> lengkap dengan rumus <span className="font-mono">AVERAGE</span>.
+              Otomatis membuat tab <span className="font-mono">Data_Admin</span>, <span className="font-mono">Data_Guru</span>, <span className="font-mono">Data_Kelas</span>, <span className="font-mono">Data_Mapel</span>, <span className="font-mono">Data_Siswa</span>, <span className="font-mono">Nilai_Sem_I</span> s.d. <span className="font-mono">Nilai_Sem_VI</span>, dan <span className="font-mono">Rekap_I_VI</span> lengkap dengan rumus <span className="font-mono">AVERAGE</span>.
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -655,6 +735,24 @@ export function SheetsIntegrationView({
         loading={syncing}
         onConfirm={handleConfirmCsvImport}
         onCancel={() => setPendingImport(null)}
+      />
+
+      <ConfirmModal
+        open={confirmPullStaffOpen}
+        title="Tarik daftar Admin & Guru dari Google Sheets?"
+        description="Membaca tab Data_Admin dan Data_Guru melalui Apps Script lalu memperbarui daftar akun di Pengaturan. Password login yang sudah ada tidak akan berubah; akun baru dari Sheet berstatus 'Belum diatur' sampai Anda menetapkan passwordnya."
+        confirmLabel="Tarik Sekarang"
+        loading={syncingStaff}
+        onConfirm={async () => {
+          setSyncingStaff(true);
+          try {
+            await onPullStaffFromSheets();
+          } finally {
+            setSyncingStaff(false);
+            setConfirmPullStaffOpen(false);
+          }
+        }}
+        onCancel={() => setConfirmPullStaffOpen(false)}
       />
     </div>
   );

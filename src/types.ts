@@ -191,6 +191,14 @@ export interface SchoolLogo {
   updatedAt?: Timestamp;
 }
 
+export interface PublicBranding {
+  schoolName: string;
+  schoolCity: string;
+  logoDataUrl: string;
+  updatedBy?: string;
+  updatedAt?: Timestamp;
+}
+
 export type StaffAccountType = 'admin' | 'guru';
 export type StaffRole = 'admin' | 'wali_kelas' | 'guru_mapel';
 export type StaffStatus = 'active' | 'inactive';

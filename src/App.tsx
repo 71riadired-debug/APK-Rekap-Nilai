@@ -16,7 +16,9 @@ import {
 import {
   auth,
   isUserSessionVerified,
+  linkOrUpdateCurrentUserPassword,
   logoutUser,
+  normalizeStaffLoginId,
   parseAuthErrorMessage,
   parseFirestoreErrorMessage,
   provisionStaffAuthAccount,
@@ -26,6 +28,8 @@ import {
   signInWithEmail,
   signInWithGoogle,
   testConnection,
+  testStaffAuthLogin,
+  updateStaffAuthPassword,
 } from './firebase';
 import {
   addSyncLog,
@@ -35,8 +39,10 @@ import {
   deleteStaffAccountAdmin,
   deleteStudent,
   deleteSubject,
+  deleteUserAdmin,
   ensureUserProfile,
   fetchAppSettings,
+  fetchPublicBranding,
   fetchSchoolLogo,
   listAllUsersAdmin,
   listClasses,
@@ -48,6 +54,7 @@ import {
   saveAppSettings,
   saveClassRoom,
   saveGradesBatch,
+  savePublicBranding,
   saveSchoolLogo,
   saveStaffAccountAdmin,
   saveStudent,
@@ -61,12 +68,17 @@ import {
 } from './services/firestoreService';
 import { isSafeLogoDataUrl } from './services/staffCrypto';
 import {
+  pullStaffFromAppsScript,
+  pushStaffToAppsScript,
+} from './services/sheetsAndScript';
+import {
   DEFAULT_APP_SETTINGS,
   ROLE_LABELS,
   type AppSettings,
   type ClassRoom,
   type Gender,
   type GradeRecord,
+  type PublicBranding,
   type SchoolLogo,
   type SemesterNumber,
   type StaffAccount,
@@ -104,6 +116,52 @@ const NAV_ITEMS: Array<{ id: AppTab; label: string; icon: React.ComponentType<{ 
   { id: 'settings', label: 'Pengaturan', icon: Settings },
 ];
 
+const TEACHER_ALLOWED_TABS: ReadonlySet<AppTab> = new Set(['overview', 'master', 'grades', 'recap']);
+
+function isTabAllowedForRole(tab: AppTab, role?: UserRole): boolean {
+  if (!role || role === 'admin') return true;
+  if (role === 'wali_kelas' || role === 'guru_mapel') {
+    return TEACHER_ALLOWED_TABS.has(tab);
+  }
+  return tab !== 'master' && tab !== 'settings';
+}
+
+const PUBLIC_BRANDING_CACHE_KEY = 'rekapnilai_public_branding';
+
+function readCachedPublicBranding(): PublicBranding | null {
+  try {
+    const raw = window.localStorage.getItem(PUBLIC_BRANDING_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PublicBranding>;
+    const schoolName = typeof parsed.schoolName === 'string' ? parsed.schoolName.trim().slice(0, 120) : '';
+    if (!schoolName) return null;
+    const schoolCity = typeof parsed.schoolCity === 'string' ? parsed.schoolCity.trim().slice(0, 80) : '';
+    const logoDataUrl =
+      typeof parsed.logoDataUrl === 'string' && isSafeLogoDataUrl(parsed.logoDataUrl)
+        ? parsed.logoDataUrl
+        : '';
+    return { schoolName, schoolCity, logoDataUrl };
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedPublicBranding(branding: PublicBranding): void {
+  try {
+    const payload = {
+      schoolName: branding.schoolName.trim().slice(0, 120),
+      schoolCity: branding.schoolCity.trim().slice(0, 80),
+      logoDataUrl:
+        branding.logoDataUrl && isSafeLogoDataUrl(branding.logoDataUrl)
+          ? branding.logoDataUrl
+          : '',
+    };
+    window.localStorage.setItem(PUBLIC_BRANDING_CACHE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
@@ -118,6 +176,9 @@ export default function App() {
     updatedBy: '',
   });
   const [schoolLogo, setSchoolLogo] = useState<SchoolLogo | null>(null);
+  const [publicBranding, setPublicBranding] = useState<PublicBranding | null>(() =>
+    readCachedPublicBranding(),
+  );
   const [staffAccounts, setStaffAccounts] = useState<StaffAccount[]>([]);
   const [classes, setClasses] = useState<ClassRoom[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
@@ -142,6 +203,29 @@ export default function App() {
     const t = setTimeout(() => setToast(null), 4200);
     return () => clearTimeout(t);
   }, [toast]);
+
+  const applyPublicBranding = useCallback((branding: PublicBranding) => {
+    setPublicBranding(branding);
+    writeCachedPublicBranding(branding);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetchPublicBranding().then((branding) => {
+      if (active && branding) {
+        applyPublicBranding(branding);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [applyPublicBranding]);
+
+  useEffect(() => {
+    if (profile && !isTabAllowedForRole(activeTab, profile.role)) {
+      setActiveTab('overview');
+    }
+  }, [profile, activeTab]);
 
   const loadWorkspaceData = useCallback(async (currentUser: User) => {
     setLoadingData(true);
@@ -181,22 +265,56 @@ export default function App() {
       }
 
       if (isAdmin) {
-        const [users, staff] = await Promise.all([
+        const [users, staff, existingBranding] = await Promise.all([
           listAllUsersAdmin(),
           listStaffAccountsAdmin(),
+          fetchPublicBranding(),
         ]);
         setAllUsers(users);
         setStaffAccounts(staff);
+
+        const desiredName = cfg.schoolName.trim() || DEFAULT_APP_SETTINGS.schoolName;
+        const desiredCity = (cfg.schoolCity ?? '').trim();
+        const desiredLogo =
+          logoDoc?.logoDataUrl && isSafeLogoDataUrl(logoDoc.logoDataUrl)
+            ? logoDoc.logoDataUrl
+            : '';
+        if (
+          !existingBranding ||
+          existingBranding.schoolName !== desiredName ||
+          existingBranding.schoolCity !== desiredCity ||
+          existingBranding.logoDataUrl !== desiredLogo
+        ) {
+          const synced = await savePublicBranding(userProfile.uid, {
+            schoolName: desiredName,
+            schoolCity: desiredCity,
+            logoDataUrl: desiredLogo,
+          }).catch(() => null);
+          if (synced) applyPublicBranding(synced);
+        } else {
+          applyPublicBranding(existingBranding);
+        }
       } else {
         setAllUsers([]);
         setStaffAccounts([]);
+        const desiredName = cfg.schoolName.trim() || DEFAULT_APP_SETTINGS.schoolName;
+        const desiredCity = (cfg.schoolCity ?? '').trim();
+        const desiredLogo =
+          logoDoc?.logoDataUrl && isSafeLogoDataUrl(logoDoc.logoDataUrl)
+            ? logoDoc.logoDataUrl
+            : '';
+        applyPublicBranding({
+          schoolName: desiredName,
+          schoolCity: desiredCity,
+          logoDataUrl: desiredLogo,
+        });
       }
     } catch (err) {
       showToast('error', parseFirestoreErrorMessage(err));
     } finally {
       setLoadingData(false);
     }
-  }, [showToast]);
+  }, [showToast, applyPublicBranding]);
 
   useEffect(() => {
     testConnection();
@@ -538,11 +656,208 @@ export default function App() {
     }
   };
 
+  const handleDeleteUser = async (targetUid: string, displayName: string) => {
+    if (!profile) return;
+    try {
+      await deleteUserAdmin(profile.uid, targetUid);
+      const linkedStaff = staffAccounts.filter((acc) => acc.linkedUserUid === targetUid);
+      for (const acc of linkedStaff) {
+        await saveStaffAccountAdmin(profile.uid, {
+          id: acc.id,
+          accountType: acc.accountType,
+          role: acc.role,
+          displayName: acc.displayName,
+          nip: acc.nip,
+          email: acc.email,
+          linkedUserUid: '',
+          assignedClassIds: acc.assignedClassIds,
+          assignedSubjectIds: acc.assignedSubjectIds,
+          status: acc.status,
+          existingHasPassword: acc.hasPassword,
+          existingPasswordUpdatedAt: acc.passwordUpdatedAt,
+        });
+      }
+      const [freshUsers, freshStaff] = await Promise.all([
+        listAllUsersAdmin(),
+        listStaffAccountsAdmin(),
+      ]);
+      setAllUsers(freshUsers);
+      setStaffAccounts(freshStaff);
+      showToast('success', `Pengguna "${displayName}" berhasil dihapus.`);
+    } catch (err) {
+      showToast('error', parseFirestoreErrorMessage(err));
+      throw err;
+    }
+  };
+
+  const handlePushStaffToSheets = async (): Promise<{ ok: boolean; message: string }> => {
+    if (!profile || profile.role !== 'admin') {
+      return { ok: false, message: 'Hanya Admin Kurikulum yang dapat menyinkronkan data petugas.' };
+    }
+    const res = await pushStaffToAppsScript(
+      settings.appsScriptUrl,
+      staffAccounts,
+      classes,
+      subjects,
+      settings,
+    );
+    await handleAddSyncLog({
+      direction: 'push_to_sheet',
+      semesterLabel: 'Admin & Guru',
+      recordCount: staffAccounts.length,
+      status: res.ok ? 'success' : 'error',
+      summary: res.message,
+    });
+    if (res.ok) {
+      await saveAppSettings(profile.uid, {
+        schoolName: settings.schoolName,
+        schoolNpsn: settings.schoolNpsn,
+        schoolAddress: settings.schoolAddress,
+        schoolCity: settings.schoolCity,
+        schoolPhone: settings.schoolPhone,
+        schoolEmail: settings.schoolEmail,
+        headmasterName: settings.headmasterName,
+        headmasterNip: settings.headmasterNip,
+        academicYear: settings.academicYear,
+        activeSemester: settings.activeSemester,
+        knowledgeWeight: settings.knowledgeWeight,
+        skillWeight: settings.skillWeight,
+        predicateA: settings.predicateA,
+        predicateB: settings.predicateB,
+        predicateC: settings.predicateC,
+        sheetUrl: settings.sheetUrl,
+        appsScriptUrl: settings.appsScriptUrl,
+        lastSyncedAt: new Date().toLocaleString('id-ID'),
+      });
+      setSettings(await fetchAppSettings(profile.uid, true));
+    }
+    showToast(res.ok ? 'success' : 'error', res.message);
+    return res;
+  };
+
+  const handlePullStaffFromSheets = async (): Promise<{ ok: boolean; message: string }> => {
+    if (!profile || profile.role !== 'admin') {
+      return { ok: false, message: 'Hanya Admin Kurikulum yang dapat menarik data petugas.' };
+    }
+    const pulled = await pullStaffFromAppsScript(settings.appsScriptUrl);
+    if (!pulled.ok) {
+      await handleAddSyncLog({
+        direction: 'pull_from_sheet',
+        semesterLabel: 'Admin & Guru',
+        recordCount: 0,
+        status: 'error',
+        summary: pulled.message,
+      });
+      showToast('error', pulled.message);
+      return { ok: false, message: pulled.message };
+    }
+
+    const rows = [...pulled.admins, ...pulled.teachers];
+    if (rows.length === 0) {
+      const emptyMsg =
+        'Tab Data_Admin dan Data_Guru di Google Sheets masih kosong. Kirim data terlebih dahulu atau isi baris nama dan NIP/NIY.';
+      showToast('error', emptyMsg);
+      return { ok: false, message: emptyMsg };
+    }
+
+    const existingByNorm = new Map<string, StaffAccount>();
+    for (const acc of staffAccounts) {
+      existingByNorm.set(normalizeStaffLoginId(acc.nip), acc);
+    }
+    const clsIdByName = new Map(classes.map((c) => [c.name.trim().toLowerCase(), c.id]));
+    const subIdByCode = new Map(subjects.map((s) => [s.code.trim().toUpperCase(), s.id]));
+
+    let createdCount = 0;
+    let updatedCount = 0;
+    let skippedCount = 0;
+
+    try {
+      for (const row of rows) {
+        const norm = normalizeStaffLoginId(row.nip);
+        if (norm.length < 3 || norm.length > 30) {
+          skippedCount += 1;
+          continue;
+        }
+        const existing = existingByNorm.get(norm);
+        const mappedClasses =
+          row.accountType === 'admin'
+            ? []
+            : row.classNames
+                .map((n) => clsIdByName.get(n.trim().toLowerCase()))
+                .filter((id): id is string => Boolean(id));
+        const mappedSubjects =
+          row.accountType === 'admin'
+            ? []
+            : row.subjectCodes
+                .map((c) => subIdByCode.get(c.trim().toUpperCase()))
+                .filter((id): id is string => Boolean(id));
+
+        await saveStaffAccountAdmin(profile.uid, {
+          id: existing?.id,
+          accountType: row.accountType,
+          role: row.role,
+          displayName: row.displayName,
+          nip: row.nip,
+          email: row.email || existing?.email || '',
+          linkedUserUid: existing?.linkedUserUid || '',
+          assignedClassIds:
+            mappedClasses.length > 0 ? mappedClasses : existing?.assignedClassIds || [],
+          assignedSubjectIds:
+            mappedSubjects.length > 0 ? mappedSubjects : existing?.assignedSubjectIds || [],
+          status: row.status,
+          allowWithoutPassword: !existing,
+          existingHasPassword: existing?.hasPassword ?? false,
+          existingPasswordUpdatedAt: existing?.passwordUpdatedAt ?? '',
+        });
+
+        if (existing) {
+          updatedCount += 1;
+        } else {
+          createdCount += 1;
+        }
+      }
+
+      const freshStaff = await listStaffAccountsAdmin();
+      setStaffAccounts(freshStaff);
+
+      const summary = `Tarik data selesai: ${createdCount} baru, ${updatedCount} diperbarui${skippedCount > 0 ? `, ${skippedCount} dilewati` : ''}. Password tetap aman di Firebase (atur password pada akun baru berstatus Belum diatur).`;
+      await handleAddSyncLog({
+        direction: 'pull_from_sheet',
+        semesterLabel: 'Admin & Guru',
+        recordCount: createdCount + updatedCount,
+        status: 'success',
+        summary,
+      });
+      showToast('success', summary);
+      return { ok: true, message: summary };
+    } catch (err) {
+      const msg = parseFirestoreErrorMessage(err);
+      await handleAddSyncLog({
+        direction: 'pull_from_sheet',
+        semesterLabel: 'Admin & Guru',
+        recordCount: 0,
+        status: 'error',
+        summary: msg,
+      });
+      showToast('error', msg);
+      return { ok: false, message: msg };
+    }
+  };
+
   const handleSaveSettings = async (next: Omit<AppSettings, 'updatedBy' | 'updatedAt'>) => {
     if (!profile) return;
     try {
       await saveAppSettings(profile.uid, next);
-      setSettings(await fetchAppSettings(profile.uid, profile.role === 'admin'));
+      const fresh = await fetchAppSettings(profile.uid, profile.role === 'admin');
+      setSettings(fresh);
+      applyPublicBranding({
+        schoolName: fresh.schoolName.trim() || DEFAULT_APP_SETTINGS.schoolName,
+        schoolCity: (fresh.schoolCity ?? '').trim(),
+        logoDataUrl:
+          schoolLogo?.logoDataUrl && isSafeLogoDataUrl(schoolLogo.logoDataUrl)
+            ? schoolLogo.logoDataUrl
+            : (publicBranding?.logoDataUrl ?? ''),
+      });
     } catch (err) {
       showToast('error', parseFirestoreErrorMessage(err));
       throw err;
@@ -554,6 +869,12 @@ export default function App() {
     try {
       const saved = await saveSchoolLogo(profile.uid, logoDataUrl, fileName);
       setSchoolLogo(saved);
+      applyPublicBranding({
+        schoolName: settings.schoolName.trim() || publicBranding?.schoolName || DEFAULT_APP_SETTINGS.schoolName,
+        schoolCity: (settings.schoolCity ?? publicBranding?.schoolCity ?? '').trim(),
+        logoDataUrl:
+          saved.logoDataUrl && isSafeLogoDataUrl(saved.logoDataUrl) ? saved.logoDataUrl : '',
+      });
       showToast('success', 'Logo sekolah berhasil disimpan.');
     } catch (err) {
       showToast('error', parseFirestoreErrorMessage(err));
@@ -563,8 +884,13 @@ export default function App() {
 
   const handleDeleteLogo = async () => {
     try {
-      await deleteSchoolLogo();
+      await deleteSchoolLogo(profile?.uid);
       setSchoolLogo(null);
+      applyPublicBranding({
+        schoolName: settings.schoolName.trim() || publicBranding?.schoolName || DEFAULT_APP_SETTINGS.schoolName,
+        schoolCity: (settings.schoolCity ?? publicBranding?.schoolCity ?? '').trim(),
+        logoDataUrl: '',
+      });
       showToast('success', 'Logo sekolah berhasil dihapus.');
     } catch (err) {
       showToast('error', parseFirestoreErrorMessage(err));
@@ -583,28 +909,51 @@ export default function App() {
     assignedSubjectIds: string[];
     status: StaffStatus;
     password?: string;
+    currentPassword?: string;
     existingHasPassword?: boolean;
     existingPasswordUpdatedAt?: string;
-  }): Promise<string | undefined> => {
-    if (!profile) return undefined;
+  }): Promise<{ id?: string; warning?: string }> => {
+    if (!profile) return {};
     try {
       let finalLinkedUid = input.linkedUserUid;
       let provisionEmail = input.email;
-      let provisionWarning: string | undefined;
 
       if (input.password && input.password.length >= 6) {
-        const provisioned = await provisionStaffAuthAccount(
-          input.nip,
-          input.password,
-          input.displayName,
-        );
-        if (provisioned.uid) {
-          finalLinkedUid = provisioned.uid;
-          if (!provisionEmail.trim()) {
-            provisionEmail = provisioned.email;
+        if (input.id && input.currentPassword && input.currentPassword.length > 0) {
+          const updated = await updateStaffAuthPassword(
+            input.nip,
+            input.currentPassword,
+            input.password,
+            input.displayName,
+          );
+          if (!updated.ok) {
+            showToast('error', updated.warning || 'Gagal memperbarui password login.');
+            return { warning: updated.warning || 'Gagal memperbarui password login.' };
           }
-        } else if (provisioned.warning) {
-          provisionWarning = provisioned.warning;
+          if (updated.uid) {
+            finalLinkedUid = updated.uid;
+            if (!provisionEmail.trim()) {
+              provisionEmail = updated.email;
+            }
+          }
+        } else {
+          const provisioned = await provisionStaffAuthAccount(
+            input.nip,
+            input.password,
+            input.displayName,
+          );
+          if (provisioned.uid) {
+            finalLinkedUid = provisioned.uid;
+            if (!provisionEmail.trim()) {
+              provisionEmail = provisioned.email;
+            }
+          } else {
+            const warningMsg =
+              provisioned.warning ||
+              'Akun gagal disinkronkan ke sistem login. Tidak ada perubahan password yang disimpan.';
+            showToast('error', warningMsg);
+            return { warning: warningMsg };
+          }
         }
       }
 
@@ -633,9 +982,7 @@ export default function App() {
       setStaffAccounts(freshStaff);
       setAllUsers(freshUsers);
 
-      if (provisionWarning) {
-        showToast('error', `Data tersimpan, namun login belum aktif: ${provisionWarning}`);
-      } else if (finalLinkedUid) {
+      if (finalLinkedUid) {
         showToast(
           'success',
           `Akun ${input.accountType === 'admin' ? 'Admin' : 'Guru'} ${input.displayName} siap digunakan untuk login dengan NIP/NIY & password.`,
@@ -646,10 +993,11 @@ export default function App() {
           `Akun ${input.accountType === 'admin' ? 'Admin' : 'Guru'} ${input.displayName} berhasil diperbarui.`,
         );
       }
-      return savedId;
+      return { id: savedId };
     } catch (err) {
-      showToast('error', parseFirestoreErrorMessage(err));
-      return undefined;
+      const msg = parseFirestoreErrorMessage(err);
+      showToast('error', msg);
+      return { warning: msg };
     }
   };
 
@@ -667,11 +1015,158 @@ export default function App() {
     accountType: StaffAccountType,
     nip: string,
     password: string,
-  ): Promise<{ matched: StaffAccount | null; reason?: string }> => {
+  ): Promise<{ matched: StaffAccount | null; liveLoginOk?: boolean; autoSynced?: boolean; reason?: string }> => {
+    if (!profile) return { matched: null, reason: 'Sesi Admin tidak ditemukan.' };
     try {
-      return await verifyStaffCredentialAdmin(staffAccounts, accountType, nip, password);
+      const trimmedNip = nip.trim();
+      if (trimmedNip.includes('@')) {
+        const liveEmailCheck = await testStaffAuthLogin(trimmedNip, password);
+        if (liveEmailCheck.ok) {
+          return { matched: null, liveLoginOk: true };
+        }
+        return {
+          matched: null,
+          liveLoginOk: false,
+          reason:
+            liveEmailCheck.error ||
+            'Email atau password tidak sesuai. Jika ini akun email Admin Google, atur password melalui kartu "Aktifkan Password Login" di bagian atas.',
+        };
+      }
+
+      const [localCheck, liveCheck] = await Promise.all([
+        verifyStaffCredentialAdmin(staffAccounts, accountType, trimmedNip, password),
+        testStaffAuthLogin(trimmedNip, password),
+      ]);
+
+      if (liveCheck.ok) {
+        if (
+          localCheck.matched &&
+          liveCheck.uid &&
+          localCheck.matched.linkedUserUid !== liveCheck.uid
+        ) {
+          await saveStaffAccountAdmin(profile.uid, {
+            id: localCheck.matched.id,
+            accountType: localCheck.matched.accountType,
+            role: localCheck.matched.role,
+            displayName: localCheck.matched.displayName,
+            nip: localCheck.matched.nip,
+            email: localCheck.matched.email || liveCheck.email,
+            linkedUserUid: liveCheck.uid,
+            assignedClassIds: localCheck.matched.assignedClassIds,
+            assignedSubjectIds: localCheck.matched.assignedSubjectIds,
+            status: localCheck.matched.status,
+            existingHasPassword: localCheck.matched.hasPassword,
+            existingPasswordUpdatedAt: localCheck.matched.passwordUpdatedAt,
+          });
+          await syncStaffAuthProfileAdmin(profile.uid, liveCheck.uid, {
+            accountType: localCheck.matched.accountType,
+            role: localCheck.matched.role,
+            displayName: localCheck.matched.displayName,
+            nip: localCheck.matched.nip,
+            email: localCheck.matched.email || liveCheck.email,
+            assignedClassIds: localCheck.matched.assignedClassIds,
+            assignedSubjectIds: localCheck.matched.assignedSubjectIds,
+            status: localCheck.matched.status,
+          });
+          const [freshStaff, freshUsers] = await Promise.all([
+            listStaffAccountsAdmin(),
+            listAllUsersAdmin(),
+          ]);
+          setStaffAccounts(freshStaff);
+          setAllUsers(freshUsers);
+          return { matched: localCheck.matched, liveLoginOk: true, autoSynced: true };
+        }
+        if (localCheck.code === 'wrong_tab') {
+          return {
+            matched: null,
+            liveLoginOk: true,
+            reason: localCheck.reason,
+          };
+        }
+        return { matched: localCheck.matched, liveLoginOk: true };
+      }
+
+      // If Firestore PBKDF2 password matches an unlinked legacy staff account, auto-provision Firebase Auth now
+      if (localCheck.matched) {
+        const provisioned = await provisionStaffAuthAccount(
+          localCheck.matched.nip,
+          password,
+          localCheck.matched.displayName,
+        );
+        if (provisioned.uid) {
+          await saveStaffAccountAdmin(profile.uid, {
+            id: localCheck.matched.id,
+            accountType: localCheck.matched.accountType,
+            role: localCheck.matched.role,
+            displayName: localCheck.matched.displayName,
+            nip: localCheck.matched.nip,
+            email: localCheck.matched.email || provisioned.email,
+            linkedUserUid: provisioned.uid,
+            assignedClassIds: localCheck.matched.assignedClassIds,
+            assignedSubjectIds: localCheck.matched.assignedSubjectIds,
+            status: localCheck.matched.status,
+            existingHasPassword: localCheck.matched.hasPassword,
+            existingPasswordUpdatedAt: localCheck.matched.passwordUpdatedAt,
+          });
+          await syncStaffAuthProfileAdmin(profile.uid, provisioned.uid, {
+            accountType: localCheck.matched.accountType,
+            role: localCheck.matched.role,
+            displayName: localCheck.matched.displayName,
+            nip: localCheck.matched.nip,
+            email: localCheck.matched.email || provisioned.email,
+            assignedClassIds: localCheck.matched.assignedClassIds,
+            assignedSubjectIds: localCheck.matched.assignedSubjectIds,
+            status: localCheck.matched.status,
+          });
+          const [freshStaff, freshUsers] = await Promise.all([
+            listStaffAccountsAdmin(),
+            listAllUsersAdmin(),
+          ]);
+          setStaffAccounts(freshStaff);
+          setAllUsers(freshUsers);
+          return { matched: localCheck.matched, liveLoginOk: true, autoSynced: true };
+        }
+        return {
+          matched: localCheck.matched,
+          liveLoginOk: false,
+          reason:
+            provisioned.warning ||
+            'Password cocok di daftar, tetapi gagal disinkronkan ke halaman login.',
+        };
+      }
+
+      if (
+        localCheck.code === 'wrong_tab' ||
+        localCheck.code === 'inactive' ||
+        localCheck.code === 'no_credential' ||
+        localCheck.code === 'wrong_password'
+      ) {
+        return { matched: null, liveLoginOk: false, reason: localCheck.reason };
+      }
+
+      return {
+        matched: null,
+        liveLoginOk: false,
+        reason: `${localCheck.reason ?? 'NIP / NIY tidak ditemukan.'} Password juga tidak cocok di sistem login.`,
+      };
     } catch (err) {
-      return { matched: null, reason: parseFirestoreErrorMessage(err) };
+      return { matched: null, liveLoginOk: false, reason: parseFirestoreErrorMessage(err) };
+    }
+  };
+
+  const handleSetMyLoginPassword = async (newPassword: string): Promise<{ ok: boolean; message: string }> => {
+    try {
+      const action = await linkOrUpdateCurrentUserPassword(newPassword);
+      const msg =
+        action === 'linked'
+          ? `Password berhasil ditambahkan. Anda kini dapat login dengan ${user?.email} dan password tersebut.`
+          : `Password login untuk ${user?.email} berhasil diperbarui.`;
+      showToast('success', msg);
+      return { ok: true, message: msg };
+    } catch (err) {
+      const msg = parseAuthErrorMessage(err);
+      showToast('error', msg);
+      return { ok: false, message: msg };
     }
   };
 
@@ -702,6 +1197,9 @@ export default function App() {
   if (!user) {
     return (
       <SignInView
+        schoolName={publicBranding?.schoolName}
+        schoolCity={publicBranding?.schoolCity}
+        schoolLogoUrl={publicBranding?.logoDataUrl || null}
         onGoogleSignIn={handleGoogleSignIn}
         onEmailSignIn={handleEmailSignIn}
         onEmailRegister={handleEmailRegister}
@@ -714,13 +1212,33 @@ export default function App() {
   }
 
   if (!isUserSessionVerified(user)) {
+    const verifyLogo =
+      publicBranding?.logoDataUrl && isSafeLogoDataUrl(publicBranding.logoDataUrl)
+        ? publicBranding.logoDataUrl
+        : '';
     return (
       <div className="min-h-screen bg-slate-50 flex flex-col">
         <div className="flex-1 flex items-center justify-center p-6">
           <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-7 space-y-5 shadow-sm">
+            <div className="flex flex-col items-center text-center pb-4 border-b border-slate-100">
+              {verifyLogo && (
+                <img
+                  src={verifyLogo}
+                  alt={`Logo ${publicBranding?.schoolName || 'sekolah'}`}
+                  className="w-16 h-16 object-contain mb-3"
+                />
+              )}
+              <p className="text-base font-bold tracking-tight text-[#0f3d5e] leading-snug">
+                {publicBranding?.schoolName || 'RekapNilai I–VI'}
+              </p>
+              {publicBranding?.schoolCity && (
+                <p className="mt-0.5 text-xs text-slate-500">
+                  {publicBranding.schoolCity}
+                </p>
+              )}
+            </div>
             <div>
-              <p className="text-xs font-medium text-[#0f3d5e]">RekapNilai I–VI</p>
-              <h1 className="mt-1 text-xl font-bold tracking-tight text-slate-900">
+              <h1 className="text-xl font-bold tracking-tight text-slate-900">
                 Verifikasi Email Anda
               </h1>
               <p className="mt-2 text-sm text-slate-600 leading-relaxed">
@@ -801,9 +1319,7 @@ export default function App() {
           </button>
         </div>
         <nav className="flex-1 p-4 space-y-1">
-          {NAV_ITEMS.filter((item) =>
-            profile?.role === 'siswa' ? item.id !== 'master' && item.id !== 'settings' : true,
-          ).map((item) => {
+          {NAV_ITEMS.filter((item) => isTabAllowedForRole(item.id, profile?.role)).map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
             return (
@@ -875,9 +1391,7 @@ export default function App() {
               </button>
             </div>
             <nav className="flex-1 p-4 space-y-1">
-              {NAV_ITEMS.filter((item) =>
-                profile?.role === 'siswa' ? item.id !== 'master' && item.id !== 'settings' : true,
-              ).map((item) => {
+              {NAV_ITEMS.filter((item) => isTabAllowedForRole(item.id, profile?.role)).map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
                 return (
@@ -976,6 +1490,7 @@ export default function App() {
                   seeding={seeding}
                   onSeedData={handleSeedStarterData}
                   onNavigate={(tab, sem) => {
+                    if (!isTabAllowedForRole(tab, profile.role)) return;
                     if (sem) setFocusedSemester(sem);
                     setActiveTab(tab);
                   }}
@@ -1031,7 +1546,7 @@ export default function App() {
                 />
               )}
 
-              {activeTab === 'master' && profile.role !== 'siswa' && (
+              {activeTab === 'master' && isTabAllowedForRole('master', profile.role) && (
                 <MasterDataView
                   profile={profile}
                   classes={classes}
@@ -1046,7 +1561,7 @@ export default function App() {
                 />
               )}
 
-              {activeTab === 'users' && (
+              {activeTab === 'users' && isTabAllowedForRole('users', profile.role) && (
                 <UsersRolesView
                   profile={profile}
                   contact={contact}
@@ -1055,10 +1570,11 @@ export default function App() {
                   subjects={subjects}
                   onUpdateMyContact={handleUpdateMyContact}
                   onUpdateUserRole={handleUpdateUserRole}
+                  onDeleteUser={handleDeleteUser}
                 />
               )}
 
-              {activeTab === 'sheets' && (
+              {activeTab === 'sheets' && isTabAllowedForRole('sheets', profile.role) && (
                 <SheetsIntegrationView
                   profile={profile}
                   settings={settings}
@@ -1066,17 +1582,22 @@ export default function App() {
                   subjects={subjects}
                   students={students}
                   grades={grades}
+                  staffAccounts={staffAccounts}
                   syncLogs={syncLogs}
                   onSaveSettings={handleSaveSettings}
                   onImportGrades={handleSaveGradesBatch}
+                  onPushStaffToSheets={handlePushStaffToSheets}
+                  onPullStaffFromSheets={handlePullStaffFromSheets}
                   onAddSyncLog={handleAddSyncLog}
                   onNotify={showToast}
                 />
               )}
 
-              {activeTab === 'settings' && profile.role !== 'siswa' && (
+              {activeTab === 'settings' && isTabAllowedForRole('settings', profile.role) && (
                 <SettingsView
                   profile={profile}
+                  authEmail={user?.email ?? ''}
+                  hasPasswordProvider={Boolean(user?.providerData.some((p) => p.providerId === 'password'))}
                   settings={settings}
                   schoolLogo={schoolLogo}
                   staffAccounts={staffAccounts}
@@ -1089,6 +1610,10 @@ export default function App() {
                   onSaveStaffAccount={handleSaveStaffAccount}
                   onDeleteStaffAccount={handleDeleteStaffAccount}
                   onVerifyStaffCredential={handleVerifyStaffCredential}
+                  onSetMyLoginPassword={handleSetMyLoginPassword}
+                  onPushStaffToSheets={handlePushStaffToSheets}
+                  onPullStaffFromSheets={handlePullStaffFromSheets}
+                  onOpenSheetsTab={() => setActiveTab('sheets')}
                   onNotify={showToast}
                 />
               )}

@@ -13,7 +13,13 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
-import { db, extractNisFromEmail, handleFirestoreError, OperationType } from '../firebase';
+import {
+  db,
+  extractNisFromEmail,
+  handleFirestoreError,
+  normalizeStaffLoginId,
+  OperationType,
+} from '../firebase';
 import {
   buildGradeId,
   clampScore,
@@ -27,6 +33,7 @@ import {
   type ClassRoom,
   type GradeRecord,
   type GradeStatus,
+  type PublicBranding,
   type SchoolLogo,
   type SemesterNumber,
   type StaffAccount,
@@ -46,7 +53,7 @@ import {
   type UserRole,
   type UserStatus,
 } from '../types';
-import { hashStaffPassword, verifyStaffPassword } from './staffCrypto';
+import { hashStaffPassword, isSafeLogoDataUrl, verifyStaffPassword } from './staffCrypto';
 
 const trunc = (v: string | undefined | null, max: number): string =>
   (v ?? '').trim().slice(0, max);
@@ -205,6 +212,30 @@ export async function updateUserRoleAdmin(
   }
 }
 
+export async function deleteUserAdmin(currentUid: string, targetUid: string): Promise<void> {
+  if (!targetUid || targetUid === currentUid) {
+    throw new Error('Anda tidak dapat menghapus akun Admin yang sedang digunakan.');
+  }
+  const uid = sanitizeId(targetUid, 'usr');
+  try {
+    const contactRef = doc(db, 'users', uid, 'private', 'contact');
+    const contactSnap = await getDoc(contactRef);
+    if (contactSnap.exists()) {
+      await deleteDoc(contactRef);
+    }
+
+    const adminRef = doc(db, 'admins', uid);
+    const adminSnap = await getDoc(adminRef);
+    if (adminSnap.exists()) {
+      await deleteDoc(adminRef);
+    }
+
+    await deleteDoc(doc(db, 'users', uid));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}`);
+  }
+}
+
 // ------------------------------------------------------------------
 // App Settings & Google Sheets Config
 // ------------------------------------------------------------------
@@ -270,8 +301,74 @@ export async function saveAppSettings(
     } else {
       await setDoc(ref, payload);
     }
+    await savePublicBranding(currentUid, {
+      schoolName: payload.schoolName,
+      schoolCity: payload.schoolCity,
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'settings/appConfig');
+  }
+}
+
+export async function fetchPublicBranding(): Promise<PublicBranding | null> {
+  try {
+    const snap = await getDoc(doc(db, 'settings', 'publicBranding'));
+    if (snap.exists()) {
+      const data = snap.data() as PublicBranding;
+      return {
+        schoolName: trunc(data.schoolName, SCHEMA_LIMITS.schoolName),
+        schoolCity: trunc(data.schoolCity, SCHEMA_LIMITS.schoolCity),
+        logoDataUrl:
+          data.logoDataUrl && isSafeLogoDataUrl(data.logoDataUrl)
+            ? data.logoDataUrl.slice(0, SCHEMA_LIMITS.logoDataUrl)
+            : '',
+        updatedBy: data.updatedBy,
+        updatedAt: data.updatedAt,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function savePublicBranding(
+  currentUid: string,
+  partial: { schoolName?: string; schoolCity?: string; logoDataUrl?: string },
+): Promise<PublicBranding> {
+  const ref = doc(db, 'settings', 'publicBranding');
+  try {
+    const existingSnap = await getDoc(ref);
+    const existing = existingSnap.exists() ? (existingSnap.data() as Partial<PublicBranding>) : null;
+    const rawLogo =
+      partial.logoDataUrl !== undefined ? partial.logoDataUrl : (existing?.logoDataUrl ?? '');
+    const safeLogo =
+      rawLogo && isSafeLogoDataUrl(rawLogo) ? rawLogo.slice(0, SCHEMA_LIMITS.logoDataUrl) : '';
+    const schoolName =
+      trunc(
+        partial.schoolName !== undefined ? partial.schoolName : existing?.schoolName,
+        SCHEMA_LIMITS.schoolName,
+      ) || DEFAULT_APP_SETTINGS.schoolName;
+    const schoolCity = trunc(
+      partial.schoolCity !== undefined ? partial.schoolCity : existing?.schoolCity,
+      SCHEMA_LIMITS.schoolCity,
+    );
+
+    const payload = {
+      schoolName,
+      schoolCity,
+      logoDataUrl: safeLogo,
+      updatedBy: currentUid,
+      updatedAt: serverTimestamp(),
+    };
+    if (existingSnap.exists()) {
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(ref, payload);
+    }
+    return { schoolName, schoolCity, logoDataUrl: safeLogo, updatedBy: currentUid };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'settings/publicBranding');
   }
 }
 
@@ -295,8 +392,12 @@ export async function saveSchoolLogo(
   const ref = doc(db, 'settings', 'schoolLogo');
   try {
     const existing = await getDoc(ref);
+    const cleanLogo =
+      logoDataUrl && isSafeLogoDataUrl(logoDataUrl)
+        ? logoDataUrl.slice(0, SCHEMA_LIMITS.logoDataUrl)
+        : '';
     const payload = {
-      logoDataUrl: logoDataUrl.slice(0, SCHEMA_LIMITS.logoDataUrl),
+      logoDataUrl: cleanLogo,
       fileName: trunc(fileName, SCHEMA_LIMITS.logoFileName) || 'logo.png',
       updatedBy: currentUid,
       updatedAt: serverTimestamp(),
@@ -306,6 +407,7 @@ export async function saveSchoolLogo(
     } else {
       await setDoc(ref, payload);
     }
+    await savePublicBranding(currentUid, { logoDataUrl: cleanLogo });
     const fresh = await getDoc(ref);
     return fresh.data() as SchoolLogo;
   } catch (err) {
@@ -313,9 +415,12 @@ export async function saveSchoolLogo(
   }
 }
 
-export async function deleteSchoolLogo(): Promise<void> {
+export async function deleteSchoolLogo(currentUid?: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'settings', 'schoolLogo'));
+    if (currentUid) {
+      await savePublicBranding(currentUid, { logoDataUrl: '' });
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, 'settings/schoolLogo');
   }
@@ -350,6 +455,7 @@ export async function saveStaffAccountAdmin(
     assignedSubjectIds: string[];
     status: StaffStatus;
     password?: string;
+    allowWithoutPassword?: boolean;
     existingHasPassword?: boolean;
     existingPasswordUpdatedAt?: string;
   },
@@ -358,8 +464,9 @@ export async function saveStaffAccountAdmin(
     .trim()
     .replace(/[^a-zA-Z0-9._\- ]/g, '')
     .slice(0, SCHEMA_LIMITS.nip);
-  if (cleanNip.length < 3) {
-    throw new Error('NIP / NIY minimal 3 karakter.');
+  const normalizedNip = normalizeStaffLoginId(cleanNip);
+  if (cleanNip.length < 3 || normalizedNip.length < 3 || normalizedNip.length > 30) {
+    throw new Error('NIP / NIY harus terdiri dari 3–30 huruf atau angka.');
   }
   const cleanName = trunc(input.displayName, SCHEMA_LIMITS.displayName);
   if (cleanName.length < 2) {
@@ -367,7 +474,7 @@ export async function saveStaffAccountAdmin(
   }
 
   const isNew = !input.id;
-  if (isNew && (!input.password || input.password.length < 6)) {
+  if (isNew && !input.allowWithoutPassword && (!input.password || input.password.length < 6)) {
     throw new Error('Password awal wajib diisi minimal 6 karakter.');
   }
   if (input.password && input.password.length > 0 && input.password.length < 6) {
@@ -592,45 +699,93 @@ export async function syncStaffAuthProfileAdmin(
   }
 }
 
+export type VerifyStaffCredentialCode =
+  | 'matched'
+  | 'invalid_input'
+  | 'not_found'
+  | 'wrong_tab'
+  | 'inactive'
+  | 'no_credential'
+  | 'wrong_password';
+
 export async function verifyStaffCredentialAdmin(
   accounts: StaffAccount[],
   accountType: StaffAccountType,
   nipInput: string,
   passwordInput: string,
-): Promise<{ matched: StaffAccount | null; reason?: string }> {
-  const normalizedNip = nipInput.trim().replace(/[\s.\-_/]+/g, '').toLowerCase();
+): Promise<{
+  matched: StaffAccount | null;
+  code: VerifyStaffCredentialCode;
+  wrongTabAccountType?: StaffAccountType;
+  reason?: string;
+}> {
+  const normalizedNip = normalizeStaffLoginId(nipInput);
   if (!normalizedNip || !passwordInput) {
-    return { matched: null, reason: 'Masukkan NIP / NIY dan password.' };
+    return {
+      matched: null,
+      code: 'invalid_input',
+      reason: 'Masukkan NIP / NIY dan password.',
+    };
   }
-  const candidate = accounts.find(
-    (a) =>
-      a.accountType === accountType &&
-      a.nip.trim().replace(/[\s.\-_/]+/g, '').toLowerCase() === normalizedNip,
+  const sameTabCandidate = accounts.find(
+    (a) => a.accountType === accountType && normalizeStaffLoginId(a.nip) === normalizedNip,
   );
-  if (!candidate) {
-    return { matched: null, reason: 'NIP / NIY tidak ditemukan atau password salah.' };
+  const otherTabCandidate = !sameTabCandidate
+    ? accounts.find(
+        (a) => a.accountType !== accountType && normalizeStaffLoginId(a.nip) === normalizedNip,
+      )
+    : undefined;
+
+  if (!sameTabCandidate) {
+    if (otherTabCandidate) {
+      const otherLabel = otherTabCandidate.accountType === 'admin' ? 'Admin' : 'Guru';
+      const thisLabel = accountType === 'admin' ? 'Admin' : 'Guru';
+      return {
+        matched: null,
+        code: 'wrong_tab',
+        wrongTabAccountType: otherTabCandidate.accountType,
+        reason: `NIP / NIY "${nipInput.trim()}" terdaftar di tab ${otherLabel} (${otherTabCandidate.displayName}), bukan tab ${thisLabel}. Pindah ke tab ${otherLabel} untuk menguji akun ini.`,
+      };
+    }
+    return {
+      matched: null,
+      code: 'not_found',
+      reason: `NIP / NIY "${nipInput.trim()}" belum terdaftar di daftar ${accountType === 'admin' ? 'Admin' : 'Guru'}.`,
+    };
   }
-  if (candidate.status !== 'active') {
-    return { matched: null, reason: 'Akun berstatus nonaktif.' };
+  if (sameTabCandidate.status !== 'active') {
+    return {
+      matched: null,
+      code: 'inactive',
+      reason: `Akun ${sameTabCandidate.displayName} berstatus Nonaktif. Ubah status ke Aktif terlebih dahulu melalui tombol Edit.`,
+    };
   }
   try {
     const credSnap = await getDoc(
-      doc(db, 'staffAccounts', candidate.id, 'private', 'credential'),
+      doc(db, 'staffAccounts', sameTabCandidate.id, 'private', 'credential'),
     );
     if (!credSnap.exists()) {
-      return { matched: null, reason: 'Kredensial password belum diatur untuk akun ini.' };
+      return {
+        matched: null,
+        code: 'no_credential',
+        reason: `Password belum diatur untuk ${sameTabCandidate.displayName}. Klik Edit pada baris akun lalu isi password.`,
+      };
     }
     const cred = credSnap.data() as StaffCredential;
     const ok = await verifyStaffPassword(passwordInput, cred.passwordSalt, cred.passwordHash);
     if (!ok) {
-      return { matched: null, reason: 'NIP / NIY tidak ditemukan atau password salah.' };
+      return {
+        matched: null,
+        code: 'wrong_password',
+        reason: `Password yang dimasukkan salah untuk ${sameTabCandidate.displayName} (NIP/NIY ${sameTabCandidate.nip}).`,
+      };
     }
-    return { matched: candidate };
+    return { matched: sameTabCandidate, code: 'matched' };
   } catch (err) {
     handleFirestoreError(
       err,
       OperationType.GET,
-      `staffAccounts/${candidate.id}/private/credential`,
+      `staffAccounts/${sameTabCandidate.id}/private/credential`,
     );
   }
 }

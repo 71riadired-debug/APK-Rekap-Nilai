@@ -8,7 +8,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ArrowRight, Database, FileSpreadsheet, Layers, Users } from 'lucide-react';
+import { ArrowRight, Database, FileSpreadsheet, FileText, Layers, Users } from 'lucide-react';
 import {
   formatScore,
   SEMESTER_ROMAN,
@@ -31,7 +31,7 @@ interface OverviewViewProps {
   grades: GradeRecord[];
   seeding: boolean;
   onSeedData: () => void;
-  onNavigate: (tab: 'grades' | 'master' | 'users' | 'sheets', semester?: SemesterNumber) => void;
+  onNavigate: (tab: 'grades' | 'recap' | 'master' | 'users' | 'sheets', semester?: SemesterNumber) => void;
 }
 
 export function OverviewView({
@@ -331,55 +331,107 @@ export function OverviewView({
       )}
 
       {/* Quick Workflows Row */}
-      <div className="grid gap-4 md:grid-cols-3">
-        <button
-          type="button"
-          onClick={() => onNavigate('grades', activeSemester)}
-          className="text-left rounded-xl border border-slate-200 bg-white p-5 hover:border-slate-300 hover:bg-slate-50/50 transition-colors"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-semibold text-slate-900">Input Nilai & Lintas Semester</span>
-            <ArrowRight className="w-4 h-4 text-slate-400" />
-          </div>
-          <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
-            Kelola matriks nilai pengetahuan, keterampilan, dan cetak rekap rapor Semester I–VI.
-          </p>
-        </button>
+      {role === 'wali_kelas' || role === 'guru_mapel' ? (
+        <div className="grid gap-4 md:grid-cols-3">
+          <button
+            type="button"
+            onClick={() => onNavigate('master')}
+            className="text-left rounded-xl border border-slate-200 bg-white p-5 hover:border-slate-300 hover:bg-slate-50/50 transition-colors"
+          >
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900">
+                <Database className="w-4 h-4 text-[#0f3d5e]" />
+                Data Master
+              </span>
+              <ArrowRight className="w-4 h-4 text-slate-400" />
+            </div>
+            <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
+              Lihat dan kelola data kelas, mata pelajaran, serta daftar siswa.
+            </p>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => onNavigate('users')}
-          className="text-left rounded-xl border border-slate-200 bg-white p-5 hover:border-slate-300 hover:bg-slate-50/50 transition-colors"
-        >
-          <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900">
-              <Users className="w-4 h-4 text-[#0f3d5e]" />
-              Peran & Akses Pengguna
-            </span>
-            <ArrowRight className="w-4 h-4 text-slate-400" />
-          </div>
-          <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
-            Atur penugasan Admin, Wali Kelas, Guru Mapel, dan tautan akun Siswa secara aman.
-          </p>
-        </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('grades', activeSemester)}
+            className="text-left rounded-xl border border-slate-200 bg-white p-5 hover:border-slate-300 hover:bg-slate-50/50 transition-colors"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-semibold text-slate-900">Input Nilai &amp; Lintas Semester</span>
+              <ArrowRight className="w-4 h-4 text-slate-400" />
+            </div>
+            <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
+              Kelola matriks nilai pengetahuan, keterampilan, dan catatan capaian siswa.
+            </p>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => onNavigate('sheets')}
-          className="text-left rounded-xl border border-slate-200 bg-white p-5 hover:border-slate-300 hover:bg-slate-50/50 transition-colors"
-        >
-          <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900">
-              <FileSpreadsheet className="w-4 h-4 text-[#0f3d5e]" />
-              Google Sheets & Apps Script
-            </span>
-            <ArrowRight className="w-4 h-4 text-slate-400" />
-          </div>
-          <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
-            Salin kode <span className="font-mono">Code.gs</span>, kirim data ke Spreadsheet, atau ekspor/impor CSV.
-          </p>
-        </button>
-      </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('recap', activeSemester)}
+            className="text-left rounded-xl border border-slate-200 bg-white p-5 hover:border-slate-300 hover:bg-slate-50/50 transition-colors"
+          >
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900">
+                <FileText className="w-4 h-4 text-[#0f3d5e]" />
+                Rekap Nilai I–VI
+              </span>
+              <ArrowRight className="w-4 h-4 text-slate-400" />
+            </div>
+            <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
+              Lihat rekap nilai seluruh semester, cetak PDF, atau unduh laporan Word &amp; Excel.
+            </p>
+          </button>
+        </div>
+      ) : (
+        <div className="grid gap-4 md:grid-cols-3">
+          <button
+            type="button"
+            onClick={() => onNavigate('grades', activeSemester)}
+            className="text-left rounded-xl border border-slate-200 bg-white p-5 hover:border-slate-300 hover:bg-slate-50/50 transition-colors"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-semibold text-slate-900">Input Nilai & Lintas Semester</span>
+              <ArrowRight className="w-4 h-4 text-slate-400" />
+            </div>
+            <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
+              Kelola matriks nilai pengetahuan, keterampilan, dan cetak rekap rapor Semester I–VI.
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('users')}
+            className="text-left rounded-xl border border-slate-200 bg-white p-5 hover:border-slate-300 hover:bg-slate-50/50 transition-colors"
+          >
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900">
+                <Users className="w-4 h-4 text-[#0f3d5e]" />
+                Peran & Akses Pengguna
+              </span>
+              <ArrowRight className="w-4 h-4 text-slate-400" />
+            </div>
+            <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
+              Atur penugasan Admin, Wali Kelas, Guru Mapel, dan tautan akun Siswa secara aman.
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('sheets')}
+            className="text-left rounded-xl border border-slate-200 bg-white p-5 hover:border-slate-300 hover:bg-slate-50/50 transition-colors"
+          >
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900">
+                <FileSpreadsheet className="w-4 h-4 text-[#0f3d5e]" />
+                Google Sheets & Apps Script
+              </span>
+              <ArrowRight className="w-4 h-4 text-slate-400" />
+            </div>
+            <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
+              Salin kode <span className="font-mono">Code.gs</span>, kirim data ke Spreadsheet, atau ekspor/impor CSV.
+            </p>
+          </button>
+        </div>
+      )}
     </div>
   );
 }

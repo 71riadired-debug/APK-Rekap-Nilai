@@ -418,6 +418,21 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidPublicBranding(data) {
+      return data.keys().hasAll(['schoolName', 'schoolCity', 'logoDataUrl', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['schoolName', 'schoolCity', 'logoDataUrl', 'updatedBy', 'updatedAt']) &&
+        data.schoolName is string && data.schoolName.size() >= 1 && data.schoolName.size() <= 120 &&
+        data.schoolCity is string && data.schoolCity.size() <= 80 &&
+        data.logoDataUrl is string &&
+        data.logoDataUrl.size() <= 120000 &&
+        (
+          data.logoDataUrl == '' ||
+          data.logoDataUrl.matches('^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$')
+        ) &&
+        isValidId(data.updatedBy) &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidStaffAccount(data, accountId) {
       return data.keys().hasAll([
           'id',
@@ -892,7 +907,7 @@ service cloud.firestore {
     // Global App Settings & Google Sheets Integration
     // ---------------------------------------------------------
     match /settings/{settingId} {
-      allow get: if isValidId(settingId) && (isStaff() || (isVerified() && settingId in ['appConfig', 'schoolLogo']));
+      allow get: if isValidId(settingId) && (settingId == 'publicBranding' || isStaff() || (isVerified() && settingId in ['appConfig', 'schoolLogo']));
       allow list: if isAdmin();
 
       allow create: if isValidId(settingId) &&
@@ -901,7 +916,8 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (settingId == 'appConfig' && isValidAppSettings(incoming())) ||
-          (settingId == 'schoolLogo' && isValidSchoolLogo(incoming()))
+          (settingId == 'schoolLogo' && isValidSchoolLogo(incoming())) ||
+          (settingId == 'publicBranding' && isValidPublicBranding(incoming()))
         );
 
       allow update: if isValidId(settingId) &&
@@ -941,6 +957,17 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'logoDataUrl',
               'fileName',
+              'updatedBy',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            settingId == 'publicBranding' &&
+            isValidPublicBranding(incoming()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'schoolName',
+              'schoolCity',
+              'logoDataUrl',
               'updatedBy',
               'updatedAt'
             ])

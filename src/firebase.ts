@@ -1,15 +1,18 @@
 import { initializeApp } from 'firebase/app';
 import {
   createUserWithEmailAndPassword,
+  EmailAuthProvider,
   getAuth,
   GoogleAuthProvider,
   inMemoryPersistence,
+  linkWithCredential,
   sendEmailVerification,
   sendPasswordResetEmail,
   setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updatePassword,
   updateProfile,
   type User,
 } from 'firebase/auth';
@@ -113,19 +116,26 @@ export function isUserSessionVerified(user: User): boolean {
   return Boolean(user.emailVerified) || isNisSyntheticEmail(user.email);
 }
 
+export function normalizeStaffLoginId(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[\u200b-\u200d\ufeff\s.\-_\u2013\u2014/]+/g, '');
+}
+
 export function resolveLoginIdentifierToEmail(raw: string): {
   email: string;
   isNis: boolean;
   nisNormalized: string;
   error?: string;
 } {
-  const trimmed = raw.trim();
+  const trimmed = raw.replace(/[\u200b-\u200d\ufeff]/g, '').trim();
   if (!trimmed) {
     return {
       email: '',
       isNis: false,
       nisNormalized: '',
-      error: 'Masukkan NIS / NIY Anda.',
+      error: 'Masukkan Username / NIS / NIY atau email Anda.',
     };
   }
   if (trimmed.includes('@')) {
@@ -139,13 +149,13 @@ export function resolveLoginIdentifierToEmail(raw: string): {
     }
     return { email: trimmed.toLowerCase(), isNis: false, nisNormalized: '' };
   }
-  const normalized = trimmed.toLowerCase().replace(/[\s.\-_/]+/g, '');
+  const normalized = normalizeStaffLoginId(trimmed);
   if (!/^[a-z0-9]{3,30}$/.test(normalized)) {
     return {
       email: '',
       isNis: true,
       nisNormalized: '',
-      error: 'NIS / NIY harus terdiri dari 3–30 huruf atau angka (spasi, titik, atau tanda hubung diperbolehkan).',
+      error: 'Username / NIS / NIY harus terdiri dari 3–30 huruf atau angka (spasi, titik, atau tanda hubung diperbolehkan).',
     };
   }
   return {
@@ -213,11 +223,13 @@ export function parseAuthErrorMessage(err: unknown): string {
     case 'auth/invalid-credential':
     case 'auth/user-not-found':
     case 'auth/wrong-password':
-      return 'NIS / NIY atau password tidak sesuai. Jika akun dibuat di menu Pengaturan sebelum pembaruan ini, minta Admin mengedit akun tersebut dan menyimpan ulang password-nya — atau daftar melalui tab Daftar Akun.';
+      return 'Username / NIS / NIY atau password tidak sesuai. Jika Anda Admin, masuk dengan tombol Sign in with Google terlebih dahulu lalu buka Pengaturan → Admin (NIP/NIY) untuk mengaktifkan atau mengatur ulang password login.';
     case 'auth/email-already-in-use':
-      return 'NIS / NIY atau email ini sudah terdaftar. Silakan masuk melalui tab Masuk.';
+      return 'Username / NIS / NIY atau email ini sudah terdaftar. Silakan masuk melalui tab Masuk.';
     case 'auth/weak-password':
       return 'Password terlalu lemah. Gunakan minimal 6 karakter.';
+    case 'auth/requires-recent-login':
+      return 'Untuk alasan keamanan, silakan keluar lalu masuk kembali dengan Google sebelum mengubah password.';
     case 'auth/too-many-requests':
       return 'Terlalu banyak percobaan gagal. Tunggu beberapa saat sebelum mencoba lagi.';
     case 'auth/user-disabled':
@@ -225,7 +237,7 @@ export function parseAuthErrorMessage(err: unknown): string {
     case 'auth/network-request-failed':
       return 'Koneksi internet terputus. Periksa jaringan Anda lalu coba lagi.';
     case 'auth/operation-not-allowed':
-      return 'Login NIS / NIY & Password belum diaktifkan di Firebase Console. Buka Authentication → Sign-in method → aktifkan Email/Password, atau gunakan tombol Sign in with Google.';
+      return 'Login Username/Password belum diaktifkan di Firebase Console. Buka Authentication → Sign-in method → aktifkan Email/Password, atau gunakan tombol Sign in with Google.';
     case 'auth/popup-closed-by-user':
     case 'auth/cancelled-popup-request':
       return 'Masuk dengan Google dibatalkan. Silakan coba lagi.';
@@ -246,14 +258,22 @@ function getSecondaryAuth() {
   return secondaryAuthInstance;
 }
 
+export type ProvisionStaffAuthCode =
+  | 'created'
+  | 'linked_existing'
+  | 'already_in_use_mismatch'
+  | 'operation_not_allowed'
+  | 'invalid'
+  | 'error';
+
 export async function provisionStaffAuthAccount(
   nip: string,
   password: string,
   displayName: string,
-): Promise<{ uid: string | null; email: string; warning?: string }> {
+): Promise<{ uid: string | null; email: string; code: ProvisionStaffAuthCode; warning?: string }> {
   const resolved = resolveLoginIdentifierToEmail(nip);
   if (resolved.error) {
-    return { uid: null, email: '', warning: resolved.error };
+    return { uid: null, email: '', code: 'invalid', warning: resolved.error };
   }
   const secAuth = getSecondaryAuth();
   try {
@@ -263,7 +283,7 @@ export async function provisionStaffAuthAccount(
       if (displayName.trim()) {
         await updateProfile(cred.user, { displayName: displayName.trim().slice(0, 100) });
       }
-      return { uid: cred.user.uid, email: resolved.email };
+      return { uid: cred.user.uid, email: resolved.email, code: 'created' };
     } catch (err) {
       const code =
         typeof err === 'object' && err !== null && 'code' in err
@@ -272,13 +292,17 @@ export async function provisionStaffAuthAccount(
       if (code === 'auth/email-already-in-use') {
         try {
           const existing = await signInWithEmailAndPassword(secAuth, resolved.email, password);
-          return { uid: existing.user.uid, email: resolved.email };
+          if (displayName.trim() && existing.user.displayName !== displayName.trim().slice(0, 100)) {
+            await updateProfile(existing.user, { displayName: displayName.trim().slice(0, 100) }).catch(() => {});
+          }
+          return { uid: existing.user.uid, email: resolved.email, code: 'linked_existing' };
         } catch {
           return {
             uid: null,
             email: resolved.email,
+            code: 'already_in_use_mismatch',
             warning:
-              'NIP/NIY ini sudah memiliki akun login dengan password berbeda. Password login lama tetap berlaku; untuk meresetnya hapus pengguna terkait di Firebase Console Authentication.',
+              'NIP/NIY ini sudah terdaftar di halaman login dengan password berbeda. Password lama tidak ditimpa agar tidak terjadi selisih. Isi "Password Lama" di bawah untuk mengganti password login, atau gunakan password lama tersebut.',
           };
         }
       }
@@ -286,19 +310,107 @@ export async function provisionStaffAuthAccount(
         return {
           uid: null,
           email: resolved.email,
+          code: 'operation_not_allowed',
           warning:
-            'Login Email/Password belum diaktifkan di Firebase Console (Authentication → Sign-in method → Email/Password). Data tersimpan, namun akun belum bisa login.',
+            'Login Email/Password belum diaktifkan di Firebase Console (Authentication → Sign-in method → Email/Password).',
         };
       }
       return {
         uid: null,
         email: resolved.email,
+        code: 'error',
         warning: parseAuthErrorMessage(err),
       };
     }
   } finally {
     await signOut(secAuth).catch(() => {});
   }
+}
+
+export async function updateStaffAuthPassword(
+  nip: string,
+  currentPassword: string,
+  newPassword: string,
+  displayName?: string,
+): Promise<{ uid: string | null; email: string; ok: boolean; warning?: string }> {
+  const resolved = resolveLoginIdentifierToEmail(nip);
+  if (resolved.error) {
+    return { uid: null, email: '', ok: false, warning: resolved.error };
+  }
+  if (!currentPassword) {
+    return { uid: null, email: resolved.email, ok: false, warning: 'Masukkan password lama terlebih dahulu.' };
+  }
+  if (newPassword.length < 6) {
+    return { uid: null, email: resolved.email, ok: false, warning: 'Password baru minimal 6 karakter.' };
+  }
+  const secAuth = getSecondaryAuth();
+  try {
+    await setPersistence(secAuth, inMemoryPersistence);
+    const cred = await signInWithEmailAndPassword(secAuth, resolved.email, currentPassword);
+    await updatePassword(cred.user, newPassword);
+    if (displayName && displayName.trim()) {
+      await updateProfile(cred.user, { displayName: displayName.trim().slice(0, 100) }).catch(() => {});
+    }
+    return { uid: cred.user.uid, email: resolved.email, ok: true };
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code ?? '')
+        : '';
+    if (
+      code === 'auth/invalid-credential' ||
+      code === 'auth/wrong-password' ||
+      code === 'auth/user-not-found'
+    ) {
+      return {
+        uid: null,
+        email: resolved.email,
+        ok: false,
+        warning: 'Password lama tidak sesuai dengan password login saat ini. Perubahan password dibatalkan agar akun tetap sinkron.',
+      };
+    }
+    return { uid: null, email: resolved.email, ok: false, warning: parseAuthErrorMessage(err) };
+  } finally {
+    await signOut(secAuth).catch(() => {});
+  }
+}
+
+export async function testStaffAuthLogin(
+  identifier: string,
+  password: string,
+): Promise<{ ok: boolean; uid: string | null; email: string; error?: string }> {
+  const resolved = resolveLoginIdentifierToEmail(identifier);
+  if (resolved.error) {
+    return { ok: false, uid: null, email: '', error: resolved.error };
+  }
+  const secAuth = getSecondaryAuth();
+  try {
+    await setPersistence(secAuth, inMemoryPersistence);
+    const cred = await signInWithEmailAndPassword(secAuth, resolved.email, password);
+    return { ok: true, uid: cred.user.uid, email: resolved.email };
+  } catch (err) {
+    return { ok: false, uid: null, email: resolved.email, error: parseAuthErrorMessage(err) };
+  } finally {
+    await signOut(secAuth).catch(() => {});
+  }
+}
+
+export async function linkOrUpdateCurrentUserPassword(newPassword: string): Promise<'linked' | 'updated'> {
+  const current = auth.currentUser;
+  if (!current || !current.email) {
+    throw new Error('Tidak ada sesi akun aktif dengan email.');
+  }
+  if (newPassword.length < 6) {
+    throw new Error('Password minimal terdiri dari 6 karakter.');
+  }
+  const hasPassword = current.providerData.some((p) => p.providerId === 'password');
+  if (hasPassword) {
+    await updatePassword(current, newPassword);
+    return 'updated';
+  }
+  const credential = EmailAuthProvider.credential(current.email, newPassword);
+  await linkWithCredential(current, credential);
+  return 'linked';
 }
 
 export async function logoutUser(): Promise<void> {

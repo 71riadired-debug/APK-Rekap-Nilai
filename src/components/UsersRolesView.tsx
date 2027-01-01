@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Pencil, Save, Shield, X } from 'lucide-react';
+import { Check, Pencil, Save, Shield, Trash2, X } from 'lucide-react';
 import {
   ROLE_LABELS,
   STATUS_LABELS,
@@ -10,6 +10,7 @@ import {
   type UserRole,
   type UserStatus,
 } from '../types';
+import { ConfirmModal } from './ConfirmModal';
 
 interface UsersRolesViewProps {
   profile: UserProfile;
@@ -35,6 +36,7 @@ interface UsersRolesViewProps {
       studentNisn: string;
     },
   ) => Promise<void>;
+  onDeleteUser: (targetUid: string, displayName: string) => Promise<void>;
 }
 
 export function UsersRolesView({
@@ -45,6 +47,7 @@ export function UsersRolesView({
   subjects,
   onUpdateMyContact,
   onUpdateUserRole,
+  onDeleteUser,
 }: UsersRolesViewProps) {
   const isAdmin = profile.role === 'admin';
 
@@ -64,6 +67,8 @@ export function UsersRolesView({
     studentNisn: string;
   } | null>(null);
   const [savingRole, setSavingRole] = useState(false);
+  const [deletingUser, setDeletingUser] = useState<UserProfile | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   const toggleItem = (list: string[], id: string, max: number): string[] => {
     if (list.includes(id)) return list.filter((x) => x !== id);
@@ -221,7 +226,7 @@ export function UsersRolesView({
                   <th className="px-3 py-3 w-36">Peran</th>
                   <th className="px-3 py-3 w-36">Status</th>
                   <th className="px-3 py-3">Kelas & Mapel Ditugaskan</th>
-                  <th className="px-6 py-3 w-20 text-right">Atur</th>
+                  <th className="px-6 py-3 w-28 text-right">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -266,7 +271,7 @@ export function UsersRolesView({
                                 .filter(Boolean)
                                 .join(' · ') || '—'}
                         </td>
-                        <td className="px-6 py-3 text-right">
+                        <td className="px-6 py-3 text-right whitespace-nowrap">
                           <button
                             type="button"
                             onClick={() =>
@@ -280,10 +285,25 @@ export function UsersRolesView({
                                 studentNisn: u.studentNisn,
                               })
                             }
-                            aria-label={`Atur peran ${u.displayName}`}
+                            aria-label={`Edit ${u.displayName}`}
+                            title="Edit pengguna & peran"
                             className="p-1.5 rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900"
                           >
                             <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={u.uid === profile.uid}
+                            onClick={() => setDeletingUser(u)}
+                            aria-label={`Hapus ${u.displayName}`}
+                            title={
+                              u.uid === profile.uid
+                                ? 'Tidak dapat menghapus akun sendiri'
+                                : 'Hapus pengguna terdaftar'
+                            }
+                            className="p-1.5 rounded-md text-slate-500 hover:bg-red-50 hover:text-red-700 ml-1 disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-slate-500 disabled:cursor-not-allowed"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         </td>
                       </tr>
@@ -374,6 +394,18 @@ export function UsersRolesView({
                   <option value="pending">Menunggu Verifikasi</option>
                   <option value="inactive">Nonaktif</option>
                 </select>
+              </label>
+              <label className="block col-span-2">
+                <span className="text-xs font-medium text-slate-600">
+                  {editingUser.role === 'siswa' ? 'NIS / NISN Siswa' : 'NIP / NIY / NISN (Opsional)'}
+                </span>
+                <input
+                  maxLength={20}
+                  value={editingUser.studentNisn}
+                  onChange={(e) => setEditingUser({ ...editingUser, studentNisn: e.target.value })}
+                  placeholder="Contoh: 198501012010011001 atau 008xxxxxxx"
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-mono"
+                />
               </label>
             </div>
 
@@ -470,6 +502,29 @@ export function UsersRolesView({
           </form>
         </div>
       )}
+
+      <ConfirmModal
+        open={Boolean(deletingUser)}
+        title="Hapus Pengguna Terdaftar?"
+        description={`Data profil, kontak pribadi, dan hak akses "${deletingUser?.displayName ?? ''}" akan dihapus dari Firestore. Jika akun ini tertaut ke daftar Admin/Guru, tautannya otomatis dilepas.`}
+        confirmLabel="Hapus Pengguna"
+        tone="danger"
+        loading={isDeleting}
+        onConfirm={async () => {
+          const target = deletingUser;
+          if (!target) return;
+          setIsDeleting(true);
+          try {
+            await onDeleteUser(target.uid, target.displayName);
+          } finally {
+            setIsDeleting(false);
+            setDeletingUser(null);
+          }
+        }}
+        onCancel={() => {
+          if (!isDeleting) setDeletingUser(null);
+        }}
+      />
     </div>
   );
 }

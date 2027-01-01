@@ -2,8 +2,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Building2,
   Check,
+  Download,
   Eye,
   EyeOff,
+  FileSpreadsheet,
   GraduationCap,
   ImagePlus,
   KeyRound,
@@ -30,6 +32,7 @@ import {
   type Subject,
   type UserProfile,
 } from '../types';
+import { normalizeStaffLoginId } from '../firebase';
 import { compressLogoFile, isSafeLogoDataUrl } from '../services/staffCrypto';
 import { ConfirmModal } from './ConfirmModal';
 
@@ -37,6 +40,8 @@ type SettingsTab = 'school' | 'logo' | 'admin' | 'guru';
 
 interface SettingsViewProps {
   profile: UserProfile;
+  authEmail?: string;
+  hasPasswordProvider?: boolean;
   settings: AppSettings;
   schoolLogo: SchoolLogo | null;
   staffAccounts: StaffAccount[];
@@ -58,15 +63,20 @@ interface SettingsViewProps {
     assignedSubjectIds: string[];
     status: StaffStatus;
     password?: string;
+    currentPassword?: string;
     existingHasPassword?: boolean;
     existingPasswordUpdatedAt?: string;
-  }) => Promise<string | undefined>;
+  }) => Promise<{ id?: string; warning?: string }>;
   onDeleteStaffAccount: (accountId: string) => Promise<void>;
   onVerifyStaffCredential: (
     accountType: StaffAccountType,
     nip: string,
     password: string,
-  ) => Promise<{ matched: StaffAccount | null; reason?: string }>;
+  ) => Promise<{ matched: StaffAccount | null; liveLoginOk?: boolean; autoSynced?: boolean; reason?: string }>;
+  onSetMyLoginPassword?: (newPassword: string) => Promise<{ ok: boolean; message: string }>;
+  onPushStaffToSheets?: () => Promise<{ ok: boolean; message: string }>;
+  onPullStaffFromSheets?: () => Promise<{ ok: boolean; message: string }>;
+  onOpenSheetsTab?: () => void;
   onNotify: (type: 'success' | 'error', text: string) => void;
 }
 
@@ -81,6 +91,7 @@ interface StaffFormState {
   assignedClassIds: string[];
   assignedSubjectIds: string[];
   status: StaffStatus;
+  currentPassword: string;
   password: string;
   confirmPassword: string;
   existingHasPassword: boolean;
@@ -89,6 +100,8 @@ interface StaffFormState {
 
 export function SettingsView({
   profile,
+  authEmail = '',
+  hasPasswordProvider = false,
   settings,
   schoolLogo,
   staffAccounts,
@@ -101,6 +114,10 @@ export function SettingsView({
   onSaveStaffAccount,
   onDeleteStaffAccount,
   onVerifyStaffCredential,
+  onSetMyLoginPassword,
+  onPushStaffToSheets,
+  onPullStaffFromSheets,
+  onOpenSheetsTab,
   onNotify,
 }: SettingsViewProps) {
   const isAdmin = profile.role === 'admin';
@@ -165,8 +182,11 @@ export function SettingsView({
   const [savingStaff, setSavingStaff] = useState(false);
   const [staffFormError, setStaffFormError] = useState<string | null>(null);
   const [deletingStaff, setDeletingStaff] = useState<StaffAccount | null>(null);
+  const [syncingStaffSheets, setSyncingStaffSheets] = useState(false);
+  const [confirmPullStaff, setConfirmPullStaff] = useState(false);
 
   // Verification tester per tab (admin / guru)
+  const verifyPwdInputRef = useRef<HTMLInputElement | null>(null);
   const [verifyNip, setVerifyNip] = useState('');
   const [verifyPassword, setVerifyPassword] = useState('');
   const [showVerifyPwd, setShowVerifyPwd] = useState(false);
@@ -176,10 +196,17 @@ export function SettingsView({
     message: string;
   } | null>(null);
 
+  const [myNewPassword, setMyNewPassword] = useState('');
+  const [myConfirmPassword, setMyConfirmPassword] = useState('');
+  const [showMyPwd, setShowMyPwd] = useState(false);
+  const [savingMyPwd, setSavingMyPwd] = useState(false);
+  const [myPwdResult, setMyPwdResult] = useState<{ ok: boolean; message: string } | null>(null);
+
   useEffect(() => {
     setVerifyNip('');
     setVerifyPassword('');
     setVerifyResult(null);
+    setMyPwdResult(null);
   }, [activeTab]);
 
   const adminAccounts = staffAccounts.filter((a) => a.accountType === 'admin');
@@ -267,6 +294,7 @@ export function SettingsView({
       assignedClassIds: [],
       assignedSubjectIds: [],
       status: 'active',
+      currentPassword: '',
       password: '',
       confirmPassword: '',
       existingHasPassword: false,
@@ -288,6 +316,7 @@ export function SettingsView({
       assignedClassIds: [...acc.assignedClassIds],
       assignedSubjectIds: [...acc.assignedSubjectIds],
       status: acc.status,
+      currentPassword: '',
       password: '',
       confirmPassword: '',
       existingHasPassword: acc.hasPassword,
@@ -300,20 +329,22 @@ export function SettingsView({
     if (!staffModal) return;
 
     const cleanNip = staffModal.nip.trim();
-    if (cleanNip.length < 3) {
-      setStaffFormError('NIP / NIY minimal 3 karakter.');
+    const normalizedNip = normalizeStaffLoginId(cleanNip);
+    if (cleanNip.length < 3 || normalizedNip.length < 3 || normalizedNip.length > 30) {
+      setStaffFormError('NIP / NIY harus terdiri dari 3–30 huruf atau angka.');
       return;
     }
 
     const dup = staffAccounts.find(
       (a) =>
         a.id !== staffModal.id &&
-        a.accountType === staffModal.accountType &&
-        a.nip.trim().replace(/\s+/g, '').toLowerCase() ===
-          cleanNip.replace(/\s+/g, '').toLowerCase(),
+        normalizeStaffLoginId(a.nip) === normalizedNip,
     );
     if (dup) {
-      setStaffFormError(`NIP / NIY "${cleanNip}" sudah terdaftar pada ${dup.displayName}.`);
+      const dupTab = dup.accountType === 'admin' ? 'Admin' : 'Guru';
+      setStaffFormError(
+        `NIP / NIY "${cleanNip}" (ID: ${normalizedNip}) sudah terdaftar pada ${dup.displayName} di tab ${dupTab}.`,
+      );
       return;
     }
 
@@ -336,7 +367,7 @@ export function SettingsView({
     setStaffFormError(null);
     setSavingStaff(true);
     try {
-      const savedId = await onSaveStaffAccount({
+      const result = await onSaveStaffAccount({
         id: staffModal.id,
         accountType: staffModal.accountType,
         role: staffModal.role,
@@ -348,14 +379,44 @@ export function SettingsView({
         assignedSubjectIds: staffModal.assignedSubjectIds,
         status: staffModal.status,
         password: staffModal.password || undefined,
+        currentPassword: staffModal.currentPassword || undefined,
         existingHasPassword: staffModal.existingHasPassword,
         existingPasswordUpdatedAt: staffModal.existingPasswordUpdatedAt,
       });
-      if (savedId) {
+      if (result.warning) {
+        setStaffFormError(result.warning);
+        return;
+      }
+      if (result.id) {
         setStaffModal(null);
       }
     } finally {
       setSavingStaff(false);
+    }
+  };
+
+  const handleSetMyPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSetMyLoginPassword) return;
+    setMyPwdResult(null);
+    if (myNewPassword.length < 6) {
+      setMyPwdResult({ ok: false, message: 'Password minimal 6 karakter.' });
+      return;
+    }
+    if (myNewPassword !== myConfirmPassword) {
+      setMyPwdResult({ ok: false, message: 'Konfirmasi password tidak cocok.' });
+      return;
+    }
+    setSavingMyPwd(true);
+    try {
+      const res = await onSetMyLoginPassword(myNewPassword);
+      setMyPwdResult(res);
+      if (res.ok) {
+        setMyNewPassword('');
+        setMyConfirmPassword('');
+      }
+    } finally {
+      setSavingMyPwd(false);
     }
   };
 
@@ -365,16 +426,21 @@ export function SettingsView({
     setVerifyResult(null);
     try {
       const res = await onVerifyStaffCredential(accountType, verifyNip, verifyPassword);
-      if (res.matched) {
+      if (res.liveLoginOk) {
+        const nameLabel = res.matched ? `${res.matched.displayName} (${ROLE_LABELS[res.matched.role]})` : verifyNip.trim();
         setVerifyResult({
           ok: true,
-          message: `Terverifikasi: ${res.matched.displayName} (${ROLE_LABELS[res.matched.role]}) — NIP/NIY ${res.matched.nip}.`,
+          message: res.autoSynced
+            ? `Login berhasil diaktifkan & terverifikasi: ${nameLabel}. Sekarang bisa langsung login di halaman utama!`
+            : res.reason
+              ? `Login aktif, catatan: ${res.reason}`
+              : `Login aktif & terverifikasi: ${nameLabel}. Siap digunakan di halaman login.`,
         });
         setVerifyPassword('');
       } else {
         setVerifyResult({
           ok: false,
-          message: res.reason || 'NIP / NIY atau password tidak sesuai.',
+          message: res.reason || 'Username / NIP / NIY atau password tidak sesuai.',
         });
       }
     } finally {
@@ -397,6 +463,145 @@ export function SettingsView({
 
     return (
       <div className="space-y-6">
+        {!isGuru && authEmail && onSetMyLoginPassword && (
+          <form
+            onSubmit={handleSetMyPasswordSubmit}
+            className="rounded-xl border border-slate-200 bg-white p-6 space-y-4"
+          >
+            <div className="flex items-start gap-3">
+              <ShieldCheck className="w-4 h-4 text-[#0f3d5e] mt-0.5 shrink-0" />
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  {hasPasswordProvider
+                    ? 'Ubah Password Login Email Admin Ini'
+                    : 'Aktifkan Password Login untuk Akun Admin Ini'}
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Email Admin aktif: <span className="font-mono font-medium text-slate-700">{authEmail}</span>.{' '}
+                  {hasPasswordProvider
+                    ? 'Anda sudah dapat login menggunakan email ini dan password.'
+                    : 'Atur password agar Anda juga bisa login menggunakan email & password (selain tombol Google).'}
+                </p>
+              </div>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3 items-end">
+              <label className="block">
+                <span className="text-xs font-medium text-slate-600">Password Baru (min. 6)</span>
+                <div className="relative mt-1">
+                  <input
+                    required
+                    minLength={6}
+                    type={showMyPwd ? 'text' : 'password'}
+                    value={myNewPassword}
+                    onChange={(e) => setMyNewPassword(e.target.value)}
+                    placeholder="Minimal 6 karakter"
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2 pr-9 text-sm"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowMyPwd((v) => !v)}
+                    aria-label="Tampilkan atau sembunyikan password"
+                    className="p-1 text-slate-400 hover:text-slate-700 absolute right-2 top-1/2 -translate-y-1/2"
+                  >
+                    {showMyPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </label>
+              <label className="block">
+                <span className="text-xs font-medium text-slate-600">Konfirmasi Password</span>
+                <input
+                  required
+                  minLength={6}
+                  type={showMyPwd ? 'text' : 'password'}
+                  value={myConfirmPassword}
+                  onChange={(e) => setMyConfirmPassword(e.target.value)}
+                  placeholder="Ulangi password"
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                />
+              </label>
+              <button
+                type="submit"
+                disabled={savingMyPwd}
+                className="rounded-lg bg-[#0f3d5e] px-4 py-2 text-sm font-medium text-white hover:bg-[#0c314c] transition-colors whitespace-nowrap disabled:opacity-60"
+              >
+                {savingMyPwd
+                  ? 'Menyimpan...'
+                  : hasPasswordProvider
+                    ? 'Perbarui Password'
+                    : 'Aktifkan Login Password'}
+              </button>
+            </div>
+            {myPwdResult && (
+              <p
+                role="status"
+                className={`text-xs font-medium ${
+                  myPwdResult.ok ? 'text-emerald-700' : 'text-red-700'
+                }`}
+              >
+                {myPwdResult.message}
+              </p>
+            )}
+          </form>
+        )}
+
+        {onPushStaffToSheets && onPullStaffFromSheets && (
+          <div className="rounded-xl border border-slate-200 bg-white px-6 py-4 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+            <div className="flex items-start gap-3">
+              <FileSpreadsheet className="w-4 h-4 text-[#0f3d5e] mt-0.5 shrink-0" />
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Sinkronisasi Google Sheets &amp; Apps Script (Tab {isGuru ? 'Data_Guru' : 'Data_Admin'})
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {settings.appsScriptUrl
+                    ? 'Kirim atau tarik daftar Admin & Guru melalui Web App Apps Script. Password tidak pernah disimpan di Google Sheets.'
+                    : 'URL Web App Google Apps Script belum diatur. Pasang Code.gs terbaru di menu Sheets & Script terlebih dahulu.'}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {!settings.appsScriptUrl && onOpenSheetsTab ? (
+                <button
+                  type="button"
+                  onClick={onOpenSheetsTab}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  Buka Sheets &amp; Script
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={!settings.appsScriptUrl || syncingStaffSheets}
+                    onClick={async () => {
+                      setSyncingStaffSheets(true);
+                      try {
+                        await onPushStaffToSheets();
+                      } finally {
+                        setSyncingStaffSheets(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap disabled:opacity-50"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    {syncingStaffSheets ? 'Memproses...' : 'Kirim ke Sheets'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!settings.appsScriptUrl || syncingStaffSheets}
+                    onClick={() => setConfirmPullStaff(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#0f3d5e] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#0c314c] whitespace-nowrap disabled:opacity-50"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Tarik dari Sheets
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
         <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
           <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -458,7 +663,12 @@ export function SettingsView({
                           )}
                         </td>
                         <td className="px-3 py-3 font-mono text-xs text-slate-700 tabular-nums">
-                          {acc.nip}
+                          <div>{acc.nip}</div>
+                          {normalizeStaffLoginId(acc.nip) !== acc.nip.trim().toLowerCase() && (
+                            <div className="text-[11px] text-slate-400">
+                              ID: {normalizeStaffLoginId(acc.nip)}
+                            </div>
+                          )}
                         </td>
                         <td className="px-3 py-3 text-xs text-slate-700">
                           {isGuru ? ROLE_LABELS[acc.role] : acc.email || '—'}
@@ -477,14 +687,43 @@ export function SettingsView({
                           {acc.hasPassword && acc.linkedUserUid ? (
                             <span className="font-medium text-emerald-700">Siap Login</span>
                           ) : acc.hasPassword && !acc.linkedUserUid ? (
-                            <span
-                              className="font-medium text-amber-700"
-                              title="Klik Edit lalu masukkan ulang password untuk mengaktifkan login NIP/NIY"
-                            >
-                              Belum Sinkron
-                            </span>
+                            <div className="flex flex-col items-start gap-0.5">
+                              <span
+                                className="font-medium text-amber-700"
+                                title="Masukkan password pada kartu Tes Login di bawah untuk mengaktifkan login NIP/NIY"
+                              >
+                                Belum Sinkron
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setVerifyNip(acc.nip);
+                                  setVerifyPassword('');
+                                  setVerifyResult(null);
+                                  setTimeout(() => {
+                                    verifyPwdInputRef.current?.scrollIntoView({
+                                      behavior: 'smooth',
+                                      block: 'center',
+                                    });
+                                    verifyPwdInputRef.current?.focus();
+                                  }, 40);
+                                }}
+                                className="text-[11px] font-medium text-[#0f3d5e] hover:underline"
+                              >
+                                Sinkronkan
+                              </button>
+                            </div>
                           ) : (
-                            <span className="text-amber-700">Belum diatur</span>
+                            <div className="flex flex-col items-start gap-0.5">
+                              <span className="text-amber-700 font-medium">Belum diatur</span>
+                              <button
+                                type="button"
+                                onClick={() => openEditStaffModal(acc)}
+                                className="text-[11px] font-medium text-[#0f3d5e] hover:underline"
+                              >
+                                Atur Password
+                              </button>
+                            </div>
                           )}
                         </td>
                         <td className="px-3 py-3 text-xs">
@@ -536,10 +775,10 @@ export function SettingsView({
             <KeyRound className="w-4 h-4 text-[#0f3d5e] mt-0.5 shrink-0" />
             <div>
               <h3 className="text-sm font-semibold text-slate-900">
-                Uji Verifikasi NIP / NIY & Password {label}
+                Tes Login &amp; Sinkronkan Akun {label} (NIP / NIY)
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Periksa apakah NIP/NIY dan password tersimpan dengan benar tanpa menampilkan password asli. Akun berstatus <span className="font-semibold text-emerald-700">Siap Login</span> dapat langsung digunakan pada halaman Login NIP/NIY.
+                Menguji login langsung ke Firebase Authentication. Jika akun lama berstatus <span className="font-semibold text-amber-700">Belum Sinkron</span> dan password cocok, sistem otomatis mengaktifkannya agar siap login.
               </p>
             </div>
           </div>
@@ -558,6 +797,7 @@ export function SettingsView({
               <span className="text-xs font-medium text-slate-600">Password</span>
               <div className="relative mt-1">
                 <input
+                  ref={verifyPwdInputRef}
                   required
                   type={showVerifyPwd ? 'text' : 'password'}
                   value={verifyPassword}
@@ -580,7 +820,7 @@ export function SettingsView({
               disabled={verifying}
               className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 transition-colors whitespace-nowrap disabled:opacity-60"
             >
-              {verifying ? 'Memverifikasi...' : 'Verifikasi Akun'}
+              {verifying ? 'Menguji Login...' : 'Tes & Aktifkan Login'}
             </button>
           </div>
           {verifyResult && (
@@ -1156,6 +1396,23 @@ export function SettingsView({
                 </label>
               )}
 
+              {staffModal.id && staffModal.password.length > 0 && (
+                <label className="block sm:col-span-2">
+                  <span className="text-xs font-medium text-slate-600">
+                    Password Lama (opsional — isi jika ingin mengganti password login yang sudah ada)
+                  </span>
+                  <input
+                    type={showModalPwd ? 'text' : 'password'}
+                    value={staffModal.currentPassword}
+                    onChange={(e) =>
+                      setStaffModal({ ...staffModal, currentPassword: e.target.value })
+                    }
+                    placeholder="Masukkan password login yang berlaku saat ini"
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+                  />
+                </label>
+              )}
+
               <label className="block">
                 <span className="text-xs font-medium text-slate-600">
                   {staffModal.id ? 'Password Baru (Kosongkan jika tetap)' : 'Password (min. 6 karakter)'}
@@ -1327,6 +1584,27 @@ export function SettingsView({
           if (target) await onDeleteStaffAccount(target.id);
         }}
         onCancel={() => setDeletingStaff(null)}
+      />
+
+      <ConfirmModal
+        open={confirmPullStaff}
+        title="Tarik Daftar Admin & Guru dari Google Sheets?"
+        description="Membaca tab Data_Admin dan Data_Guru melalui Google Apps Script. Password akun yang sudah aktif tidak akan ditimpa; akun baru dari Sheet akan berstatus 'Belum diatur' sampai Anda menambahkan password login."
+        confirmLabel="Tarik Sekarang"
+        loading={syncingStaffSheets}
+        onConfirm={async () => {
+          if (!onPullStaffFromSheets) return;
+          setSyncingStaffSheets(true);
+          try {
+            await onPullStaffFromSheets();
+          } finally {
+            setSyncingStaffSheets(false);
+            setConfirmPullStaff(false);
+          }
+        }}
+        onCancel={() => {
+          if (!syncingStaffSheets) setConfirmPullStaff(false);
+        }}
       />
     </div>
   );
